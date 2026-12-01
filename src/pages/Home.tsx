@@ -1,0 +1,105 @@
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import { supabase } from '../lib/supabase'
+import { useI18n } from '../lib/i18n'
+import { must, useLoad } from '../lib/data'
+import { addDays, monthRange, qtyFmt, startOfDay, ymd } from '../lib/format'
+import type { Booking, Equipment, Item } from '../lib/types'
+import { Button, Card, Empty, Loading, Money, Stat } from '../components/ui'
+import { TxSheet, type TxPreset } from '../components/TxForm'
+import { BOOKING_SELECT, BookingCard, BookingDetail } from './Bookings'
+
+export default function Home() {
+  const { t, lang } = useI18n()
+  const [tx, setTx] = useState<TxPreset | null>(null)
+  const [detail, setDetail] = useState<Booking | null>(null)
+
+  const { data, loading, reload } = useLoad(async () => {
+    const m = monthRange()
+    const today = startOfDay(new Date())
+    const [txs, bookings, eqs, items, owed] = await Promise.all([
+      supabase.from('transactions').select('kind, amount, tx_date').gte('tx_date', m.from).lte('tx_date', m.to).neq('kind', 'transfer'),
+      supabase.from('bookings').select(BOOKING_SELECT).neq('status', 'cancelled')
+        .lt('start_at', addDays(today, 1).toISOString()).gt('end_at', today.toISOString()).order('start_at'),
+      supabase.from('equipment').select('*').eq('active', true),
+      supabase.from('inventory_items').select('*, unit:units(*)').eq('active', true),
+      supabase.from('customer_balances').select('*'),
+    ])
+    const list = must(txs) as { kind: string; amount: number; tx_date: string }[]
+    const sum = (k: string, pred: (d: string) => boolean = () => true) =>
+      list.filter((x) => x.kind === k && pred(x.tx_date)).reduce((s, x) => s + Number(x.amount), 0)
+    const td = ymd()
+    const now = new Date()
+    const bk = must(bookings) as Booking[]
+    const eq = must(eqs) as Equipment[]
+    const busy = new Set(bk.filter((b) => b.status === 'in_progress' || (new Date(b.start_at) <= now && new Date(b.end_at) > now && b.status === 'booked')).map((b) => b.equipment_id))
+    const low = (must(items) as Item[]).filter((i) => Number(i.qty) <= Number(i.min_qty) && Number(i.min_qty) > 0)
+    const debts = (must(owed) as { id: string; name: string; billed: number; paid: number }[])
+      .map((c) => ({ ...c, due: Number(c.billed) - Number(c.paid) })).filter((c) => c.due > 0).sort((a, b) => b.due - a.due)
+    return {
+      incToday: sum('income', (d) => d === td), inc: sum('income'), exp: sum('expense'),
+      bookings: bk, eqTotal: eq.length, eqFree: eq.filter((e) => e.status === 'available' && !busy.has(e.id)).length,
+      maint: eq.filter((e) => e.status === 'maintenance'), low, debts,
+    }
+  })
+
+  if (loading || !data) return <Loading />
+  const profit = data.inc - data.exp
+
+  return (
+    <div>
+      <div className="grid grid-cols-2 gap-3 mb-4">
+        <Button big variant="green" className="!py-6 !text-2xl" onClick={() => setTx({ kind: 'income' })}>➕ {t('addIncome')}</Button>
+        <Button big variant="red" className="!py-6 !text-2xl" onClick={() => setTx({ kind: 'expense' })}>➖ {t('addExpense')}</Button>
+      </div>
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
+        <Stat icon="📥" label={t('incomeToday')} tone="green" value={<Money v={data.incToday} />} />
+        <Stat icon="📈" label={t('incomeMonth')} tone="green" value={<Money v={data.inc} />} />
+        <Stat icon="📉" label={t('expenseMonth')} tone="red" value={<Money v={data.exp} />} />
+        <Stat icon="💰" label={t('profitMonth')} tone={profit >= 0 ? 'brand' : 'red'} value={<Money v={profit} />} />
+      </div>
+
+      <Link to="/equipment">
+        <Card className="mb-6 flex items-center justify-between">
+          <span className="font-bold text-lg">🚜 {t('availableNow')}</span>
+          <span className="text-3xl font-extrabold text-emerald-700"><span className="num">{data.eqFree}</span><span className="text-lg text-stone-400"> / <span className="num">{data.eqTotal}</span></span></span>
+        </Card>
+      </Link>
+
+      {(data.low.length > 0 || data.debts.length > 0 || data.maint.length > 0) && (
+        <section className="mb-6">
+          <h2 className="text-xl font-extrabold mb-2">⚠️ {t('alerts')}</h2>
+          <div className="space-y-2">
+            {data.low.map((i) => (
+              <Link key={i.id} to="/inventory"><Card className="!py-3 bg-amber-50 border-amber-200 mb-2">
+                📦 {t('lowStock')}: <b>{i.name}</b> — <span className="num">{qtyFmt(i.qty)}</span> {lang === 'en' ? i.unit?.name_en : lang === 'ur' ? i.unit?.name_ur : i.unit?.name_ar}
+              </Card></Link>
+            ))}
+            {data.maint.map((e) => (
+              <Link key={e.id} to={`/equipment/${e.id}`}><Card className="!py-3 bg-sky-50 border-sky-200 mb-2">🔧 {e.name} — {t('maintenance')}</Card></Link>
+            ))}
+            {data.debts.slice(0, 5).map((c) => (
+              <Link key={c.id} to="/customers"><Card className="!py-3 bg-rose-50 border-rose-200 mb-2 flex justify-between">
+                <span>👤 {c.name}</span><span className="font-bold text-rose-700">{t('owed')}: <Money v={c.due} /></span>
+              </Card></Link>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <section>
+        <div className="flex justify-between items-center mb-2">
+          <h2 className="text-xl font-extrabold">📅 {t('bookingsToday')}</h2>
+          <Link to="/bookings" className="text-brand-700 font-bold">{t('all')}</Link>
+        </div>
+        {data.bookings.length === 0 ? <Empty text={t('noBookings')} /> : (
+          <div className="space-y-3">{data.bookings.map((b) => <BookingCard key={b.id} b={b} onClick={() => setDetail(b)} />)}</div>
+        )}
+      </section>
+
+      <TxSheet preset={tx} onClose={() => setTx(null)} onSaved={reload} />
+      <BookingDetail b={detail} onClose={() => setDetail(null)} onChanged={reload} />
+    </div>
+  )
+}

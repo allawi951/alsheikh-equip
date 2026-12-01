@@ -1,0 +1,268 @@
+import { useEffect, useState } from 'react'
+import { supabase, normalizePhone } from '../lib/supabase'
+import { useAuth } from '../lib/auth'
+import { LANGS, locName, useI18n } from '../lib/i18n'
+import { errText, loadAccountsWithBalance, loadStaff, loadUnits, must, useLoad } from '../lib/data'
+import type { Account, Category, Lang, Profile, Unit } from '../lib/types'
+import { Badge, Button, Card, Choice, Field, Input, Loading, Money, NumInput, PageTitle, Sheet, toast } from '../components/ui'
+import { LangSwitch } from '../components/LangSwitch'
+
+export default function Settings() {
+  const { t } = useI18n()
+  const { profile } = useAuth()
+  const [pinOpen, setPinOpen] = useState<Profile | null>(null)
+  return (
+    <div>
+      <PageTitle>{t('settings')}</PageTitle>
+      <Card className="mb-6 flex flex-wrap gap-3 items-center justify-between">
+        <div><div className="font-extrabold">{t('myAccount')}: {profile?.name}</div><div className="text-stone-500 num">{profile?.phone}</div></div>
+        <div className="flex gap-2 items-center"><LangSwitch /><Button variant="light" onClick={() => setPinOpen(profile)}>🔑 {t('changePin')}</Button></div>
+      </Card>
+      <StaffSection onPin={setPinOpen} />
+      <AccountsSection />
+      <CategoriesSection />
+      <UnitsSection />
+      <PinSheet user={pinOpen} onClose={() => setPinOpen(null)} />
+    </div>
+  )
+}
+
+function Section({ title, onAdd, children }: { title: string; onAdd: () => void; children: React.ReactNode }) {
+  const { t } = useI18n()
+  return (
+    <section className="mb-8">
+      <div className="flex justify-between items-center mb-2">
+        <h2 className="text-xl font-extrabold">{title}</h2>
+        <Button variant="light" onClick={onAdd}>➕ {t('add')}</Button>
+      </div>
+      {children}
+    </section>
+  )
+}
+
+function PinSheet({ user, onClose }: { user: Profile | null; onClose: () => void }) {
+  const { t } = useI18n()
+  const [pin, setPin] = useState('')
+  useEffect(() => setPin(''), [user])
+  async function save() {
+    const { error } = await supabase.rpc('set_pin', { p_user: user!.id, p_pin: pin })
+    if (error) return toast(errText(error, t), true)
+    toast(t('saved')); onClose()
+  }
+  return (
+    <Sheet open={!!user} onClose={onClose} title={`🔑 ${t('changePin')} — ${user?.name ?? ''}`}>
+      <Field label={t('newPin')} hint={t('pinHelp')}>
+        <NumInput value={pin} onChange={(v) => setPin(v.replace(/\D/g, '').slice(0, 6))} className="!text-3xl text-center tracking-[0.5em]" inputMode="numeric" />
+      </Field>
+      <Button big className="w-full" disabled={pin.length < 4} onClick={save}>✓ {t('save')}</Button>
+    </Sheet>
+  )
+}
+
+function StaffSection({ onPin }: { onPin: (p: Profile) => void }) {
+  const { t } = useI18n()
+  const { profile: me } = useAuth()
+  const { data, loading, reload } = useLoad(loadStaff)
+  const [form, setForm] = useState<Profile | 'new' | null>(null)
+  const [f, setF] = useState({ name: '', phone: '', pin: '', role: 'worker' as Profile['role'], lang: 'ur' as Lang, can_collect: true, active: true })
+  const editing = form && form !== 'new' ? form : null
+  useEffect(() => {
+    if (!form) return
+    setF(editing ? { name: editing.name, phone: editing.phone, pin: '', role: editing.role, lang: editing.lang, can_collect: editing.can_collect, active: editing.active }
+      : { name: '', phone: '', pin: '', role: 'worker', lang: 'ur', can_collect: true, active: true })
+  }, [form]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function save() {
+    if (!f.name.trim()) return toast(t('name') + '?', true)
+    const phone = normalizePhone(f.phone)
+    try {
+      if (editing) {
+        if (editing.id === me?.id && (f.role !== 'owner' || !f.active)) return toast(t('error'), true)
+        must(await supabase.from('profiles').update({ name: f.name.trim(), role: f.role, lang: f.lang, can_collect: f.can_collect, active: f.active }).eq('id', editing.id))
+        if (phone !== editing.phone) must(await supabase.rpc('update_staff_phone', { p_user: editing.id, p_phone: phone }))
+      } else {
+        must(await supabase.rpc('create_staff', { p_name: f.name.trim(), p_phone: phone, p_pin: f.pin, p_role: f.role, p_lang: f.lang, p_can_collect: f.can_collect }))
+      }
+      toast(t('saved')); reload(); setForm(null)
+    } catch (e) { toast(errText(e, t), true) }
+  }
+
+  return (
+    <Section title={`👷 ${t('staff')}`} onAdd={() => setForm('new')}>
+      {loading ? <Loading /> : (
+        <div className="space-y-2">
+          {(data ?? []).map((p) => (
+            <Card key={p.id} className={`!p-3 flex justify-between items-center ${!p.active ? 'opacity-50' : ''}`} onClick={() => setForm(p)}>
+              <div>
+                <div className="font-extrabold">{p.role === 'owner' ? '👑' : '👷'} {p.name}</div>
+                <div className="text-stone-500 text-sm"><span className="num">{p.phone}</span> · {LANGS.find((l) => l.code === p.lang)?.label}</div>
+              </div>
+              {!p.active ? <Badge>{t('inactive')}</Badge> : <Badge tone={p.role === 'owner' ? 'amber' : 'blue'}>{p.role === 'owner' ? t('owner').split(' (')[0] : t('workerRole')}</Badge>}
+            </Card>
+          ))}
+        </div>
+      )}
+      <Sheet open={!!form} onClose={() => setForm(null)} title={editing ? editing.name : t('newStaff')}>
+        <Field label={t('name')}><Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
+        <Field label={t('phone')}><Input type="tel" dir="ltr" className="num" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} placeholder="05xxxxxxxx" /></Field>
+        {!editing && (
+          <Field label={t('pin')} hint={t('pinHelp')}>
+            <NumInput value={f.pin} onChange={(v) => setF({ ...f, pin: v.replace(/\D/g, '').slice(0, 6) })} inputMode="numeric" className="tracking-[0.4em]" />
+          </Field>
+        )}
+        <Field label={t('role')}>
+          <Choice value={f.role} cols={2} onChange={(r) => setF({ ...f, role: r, lang: r === 'owner' ? 'ar' : f.lang })} options={[{ v: 'worker', label: `👷 ${t('workerRole')}` }, { v: 'owner', label: `👑 ${t('owner')}` }]} />
+        </Field>
+        <Field label={t('language')}>
+          <Choice value={f.lang} onChange={(l) => setF({ ...f, lang: l })} options={LANGS.map((l) => ({ v: l.code, label: l.label }))} />
+        </Field>
+        {f.role === 'worker' && (
+          <label className="flex items-center gap-3 mb-3 font-bold"><input type="checkbox" className="w-6 h-6" checked={f.can_collect} onChange={(e) => setF({ ...f, can_collect: e.target.checked })} />{t('canCollect')}</label>
+        )}
+        {editing && editing.id !== me?.id && (
+          <label className="flex items-center gap-3 mb-3 font-bold"><input type="checkbox" className="w-6 h-6" checked={f.active} onChange={(e) => setF({ ...f, active: e.target.checked })} />{t('active')}</label>
+        )}
+        <Button big className="w-full mb-2" disabled={!editing && f.pin.length < 4} onClick={save}>✓ {t('save')}</Button>
+        {editing && <Button variant="light" className="w-full" onClick={() => { setForm(null); onPin(editing) }}>🔑 {t('changePin')}</Button>}
+      </Sheet>
+    </Section>
+  )
+}
+
+const accIcon = { cash: '💵', card: '💳', bank: '🏦' } as const
+
+function AccountsSection() {
+  const { t } = useI18n()
+  const { data, loading, reload } = useLoad(loadAccountsWithBalance)
+  const [form, setForm] = useState<Account | 'new' | null>(null)
+  const editing = form && form !== 'new' ? form : null
+  const [f, setF] = useState({ name: '', type: 'bank' as Account['type'], bank_name: '', iban: '', opening_balance: '', active: true })
+  useEffect(() => {
+    if (!form) return
+    setF({ name: editing?.name ?? '', type: editing?.type ?? 'bank', bank_name: editing?.bank_name ?? '', iban: editing?.iban ?? '', opening_balance: editing?.opening_balance?.toString() ?? '', active: editing?.active ?? true })
+  }, [form]) // eslint-disable-line react-hooks/exhaustive-deps
+  async function save() {
+    if (!f.name.trim()) return toast(t('name') + '?', true)
+    const row = { name: f.name.trim(), type: f.type, bank_name: f.bank_name || null, iban: f.iban || null, opening_balance: Number(f.opening_balance) || 0, active: f.active }
+    const { error } = editing ? await supabase.from('accounts').update(row).eq('id', editing.id) : await supabase.from('accounts').insert(row)
+    if (error) return toast(errText(error, t), true)
+    toast(t('saved')); reload(); setForm(null)
+  }
+  async function remove() {
+    if (!editing || !confirm(t('confirmDelete'))) return
+    const { error } = await supabase.from('accounts').delete().eq('id', editing.id)
+    if (error) return toast(errText(error, t), true)
+    toast(t('saved')); reload(); setForm(null)
+  }
+  return (
+    <Section title={`🏦 ${t('accounts')}`} onAdd={() => setForm('new')}>
+      {loading ? <Loading /> : (
+        <div className="space-y-2">
+          {(data ?? []).map((a) => (
+            <Card key={a.id} onClick={() => setForm(a)} className={`!p-3 flex justify-between ${!a.active ? 'opacity-50' : ''}`}>
+              <span className="font-bold">{accIcon[a.type]} {a.name}</span><Money v={a.balance} className="font-extrabold" />
+            </Card>
+          ))}
+        </div>
+      )}
+      <Sheet open={!!form} onClose={() => setForm(null)} title={editing ? editing.name : t('newAccount')}>
+        <Field label={t('accountType')}>
+          <Choice value={f.type} onChange={(v) => setF({ ...f, type: v })} options={[{ v: 'cash', label: `💵 ${t('cash')}` }, { v: 'card', label: `💳 ${t('card')}` }, { v: 'bank', label: `🏦 ${t('bank')}` }]} />
+        </Field>
+        <Field label={t('name')}><Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="الراجحي - الحساب الجاري" /></Field>
+        {f.type === 'bank' && (
+          <>
+            <Field label={t('bankName')}><Input value={f.bank_name} onChange={(e) => setF({ ...f, bank_name: e.target.value })} /></Field>
+            <Field label={`${t('iban')} (${t('optional')})`}><Input dir="ltr" value={f.iban} onChange={(e) => setF({ ...f, iban: e.target.value })} placeholder="SA..." /></Field>
+          </>
+        )}
+        <Field label={t('openingBalance')}><NumInput value={f.opening_balance} onChange={(v) => setF({ ...f, opening_balance: v })} placeholder="0" /></Field>
+        {editing && <label className="flex items-center gap-3 mb-3 font-bold"><input type="checkbox" className="w-6 h-6" checked={f.active} onChange={(e) => setF({ ...f, active: e.target.checked })} />{t('active')}</label>}
+        <Button big className="w-full" onClick={save}>✓ {t('save')}</Button>
+        {editing && <button onClick={remove} className="mt-4 text-sm text-stone-400 underline">{t('delete')}</button>}
+      </Sheet>
+    </Section>
+  )
+}
+
+function CategoriesSection() {
+  const { t, lang } = useI18n()
+  const { data, reload } = useLoad(async () => must(await supabase.from('categories').select('*').order('kind').order('sort')) as Category[])
+  const [form, setForm] = useState<Category | 'new' | null>(null)
+  const editing = form && form !== 'new' ? form : null
+  const [f, setF] = useState({ kind: 'expense' as Category['kind'], name_ar: '', name_en: '', name_ur: '', icon: '📌', active: true })
+  useEffect(() => {
+    if (!form) return
+    setF(editing ? { kind: editing.kind, name_ar: editing.name_ar, name_en: editing.name_en, name_ur: editing.name_ur, icon: editing.icon, active: editing.active }
+      : { kind: 'expense', name_ar: '', name_en: '', name_ur: '', icon: '📌', active: true })
+  }, [form]) // eslint-disable-line react-hooks/exhaustive-deps
+  async function save() {
+    if (!f.name_ar.trim()) return toast(t('nameAr') + '?', true)
+    const row = { ...f, name_en: f.name_en || f.name_ar, name_ur: f.name_ur || f.name_ar }
+    const { error } = editing ? await supabase.from('categories').update(row).eq('id', editing.id) : await supabase.from('categories').insert({ ...row, sort: 50 })
+    if (error) return toast(errText(error, t), true)
+    toast(t('saved')); reload(); setForm(null)
+  }
+  return (
+    <Section title={`🏷️ ${t('categories')}`} onAdd={() => setForm('new')}>
+      <div className="flex flex-wrap gap-2">
+        {(data ?? []).map((c) => (
+          <button key={c.id} onClick={() => setForm(c)}
+            className={`rounded-full px-3 py-1.5 font-bold border ${c.kind === 'income' ? 'bg-emerald-50 border-emerald-200' : 'bg-rose-50 border-rose-200'} ${!c.active ? 'opacity-40 line-through' : ''}`}>
+            {c.icon} {locName(c, lang)}
+          </button>
+        ))}
+      </div>
+      <Sheet open={!!form} onClose={() => setForm(null)} title={editing ? locName(editing, lang) : t('add')}>
+        <Field label={t('category')}>
+          <Choice value={f.kind} cols={2} onChange={(k) => setF({ ...f, kind: k })} options={[{ v: 'income', label: `➕ ${t('income')}` }, { v: 'expense', label: `➖ ${t('expense')}` }]} />
+        </Field>
+        <div className="grid grid-cols-[5rem_1fr] gap-2">
+          <Field label={t('icon')}><Input value={f.icon} onChange={(e) => setF({ ...f, icon: e.target.value })} className="text-center" /></Field>
+          <Field label={t('nameAr')}><Input value={f.name_ar} onChange={(e) => setF({ ...f, name_ar: e.target.value })} /></Field>
+        </div>
+        <Field label={t('nameUr')}><Input value={f.name_ur} onChange={(e) => setF({ ...f, name_ur: e.target.value })} /></Field>
+        <Field label={t('nameEn')}><Input dir="ltr" value={f.name_en} onChange={(e) => setF({ ...f, name_en: e.target.value })} /></Field>
+        {editing && <label className="flex items-center gap-3 mb-3 font-bold"><input type="checkbox" className="w-6 h-6" checked={f.active} onChange={(e) => setF({ ...f, active: e.target.checked })} />{t('active')}</label>}
+        <Button big className="w-full" onClick={save}>✓ {t('save')}</Button>
+      </Sheet>
+    </Section>
+  )
+}
+
+function UnitsSection() {
+  const { t, lang } = useI18n()
+  const { data, reload } = useLoad(loadUnits)
+  const [form, setForm] = useState<Unit | 'new' | null>(null)
+  const editing = form && form !== 'new' ? form : null
+  const [f, setF] = useState({ name_ar: '', name_en: '', name_ur: '' })
+  useEffect(() => { if (form) setF({ name_ar: editing?.name_ar ?? '', name_en: editing?.name_en ?? '', name_ur: editing?.name_ur ?? '' }) }, [form]) // eslint-disable-line react-hooks/exhaustive-deps
+  async function save() {
+    if (!f.name_ar.trim()) return toast(t('nameAr') + '?', true)
+    const row = { name_ar: f.name_ar, name_en: f.name_en || f.name_ar, name_ur: f.name_ur || f.name_ar }
+    const { error } = editing ? await supabase.from('units').update(row).eq('id', editing.id) : await supabase.from('units').insert(row)
+    if (error) return toast(errText(error, t), true)
+    toast(t('saved')); reload(); setForm(null)
+  }
+  async function remove() {
+    if (!editing || !confirm(t('confirmDelete'))) return
+    const { error } = await supabase.from('units').delete().eq('id', editing.id)
+    if (error) return toast(errText(error, t), true)
+    toast(t('saved')); reload(); setForm(null)
+  }
+  return (
+    <Section title={`📏 ${t('units')}`} onAdd={() => setForm('new')}>
+      <div className="flex flex-wrap gap-2">
+        {(data ?? []).map((u) => <button key={u.id} onClick={() => setForm(u)} className="rounded-full px-3 py-1.5 font-bold bg-white border">{locName(u, lang)}</button>)}
+      </div>
+      <Sheet open={!!form} onClose={() => setForm(null)} title={editing ? locName(editing, lang) : t('add')}>
+        <Field label={t('nameAr')}><Input value={f.name_ar} onChange={(e) => setF({ ...f, name_ar: e.target.value })} placeholder="رد" /></Field>
+        <Field label={t('nameUr')}><Input value={f.name_ur} onChange={(e) => setF({ ...f, name_ur: e.target.value })} /></Field>
+        <Field label={t('nameEn')}><Input dir="ltr" value={f.name_en} onChange={(e) => setF({ ...f, name_en: e.target.value })} /></Field>
+        <Button big className="w-full" onClick={save}>✓ {t('save')}</Button>
+        {editing && <button onClick={remove} className="mt-4 text-sm text-stone-400 underline">{t('delete')}</button>}
+      </Sheet>
+    </Section>
+  )
+}
+

@@ -1,0 +1,339 @@
+import { useEffect, useMemo, useState } from 'react'
+import { supabase } from '../lib/supabase'
+import { useI18n } from '../lib/i18n'
+import { errText, loadCategories, loadCustomers, loadEquipment, loadStaff, loadStaffAccounts, must, useLoad } from '../lib/data'
+import { addDays, fmtDate, fmtDateTime, fmtDay, fmtTime, localDT, startOfDay, ymd } from '../lib/format'
+import type { Account, Booking, BookingStatus, Customer, Equipment, PricingType, Profile } from '../lib/types'
+import { Badge, Button, Card, Choice, Empty, Field, Input, Loading, Money, NumInput, PageTitle, Select, Sheet, TextArea, toast } from '../components/ui'
+import { TxSheet, type TxPreset } from '../components/TxForm'
+
+export const BOOKING_SELECT = '*, equipment:equipment(name), customer:customers(name, phone), worker:profiles!bookings_worker_id_fkey(name)'
+
+export const statusTone: Record<BookingStatus, 'blue' | 'amber' | 'green' | 'stone'> = {
+  booked: 'blue', in_progress: 'amber', done: 'green', cancelled: 'stone',
+}
+
+export function BookingCard({ b, onClick }: { b: Booking; onClick?: () => void }) {
+  const { t, lang } = useI18n()
+  const sameDay = ymd(new Date(b.start_at)) === ymd(new Date(b.end_at))
+  return (
+    <Card onClick={onClick} className={`border-s-8 ${b.status === 'in_progress' ? 'border-s-amber-500' : b.status === 'done' ? 'border-s-emerald-500' : b.status === 'cancelled' ? 'border-s-stone-300 opacity-60' : 'border-s-sky-500'}`}>
+      <div className="flex justify-between items-start gap-2">
+        <div className="min-w-0">
+          <div className="font-extrabold text-lg">🚜 {b.equipment?.name}</div>
+          <div className="text-stone-600">👤 {b.customer?.name ?? '—'}{b.worker?.name ? ` · 👷 ${b.worker.name}` : ''}</div>
+          <div className="text-stone-500 text-sm mt-1">
+            🕒 {sameDay ? `${fmtDate(b.start_at, lang)} · ${fmtTime(b.start_at, lang)} – ${fmtTime(b.end_at, lang)}` : `${fmtDateTime(b.start_at, lang)} → ${fmtDateTime(b.end_at, lang)}`}
+          </div>
+          {b.location && <div className="text-stone-500 text-sm">📍 {b.location}</div>}
+        </div>
+        <div className="text-end shrink-0">
+          <Badge tone={statusTone[b.status]}>{t(b.status)}</Badge>
+          <div className="font-extrabold mt-2"><Money v={b.total} /></div>
+        </div>
+      </div>
+    </Card>
+  )
+}
+
+export default function Bookings() {
+  const { t, lang } = useI18n()
+  const [day, setDay] = useState(startOfDay(new Date()))
+  const [weekStart, setWeekStart] = useState(addDays(startOfDay(new Date()), -1))
+  const [form, setForm] = useState<Booking | 'new' | null>(null)
+  const [detail, setDetail] = useState<Booking | null>(null)
+  const days = useMemo(() => Array.from({ length: 7 }, (_, i) => addDays(weekStart, i)), [weekStart])
+
+  // load whole visible week once, so we can show dots per day
+  const { data, loading, reload } = useLoad(async () => {
+    const from = days[0].toISOString()
+    const to = addDays(days[6], 1).toISOString()
+    return must(await supabase.from('bookings').select(BOOKING_SELECT)
+      .lt('start_at', to).gt('end_at', from).order('start_at')) as Booking[]
+  }, [weekStart])
+
+  const dayList = (data ?? []).filter((b) => new Date(b.start_at) < addDays(day, 1) && new Date(b.end_at) > day)
+  const countFor = (d: Date) => (data ?? []).filter((b) => b.status !== 'cancelled' && new Date(b.start_at) < addDays(d, 1) && new Date(b.end_at) > d).length
+
+  return (
+    <div>
+      <PageTitle action={<Button onClick={() => setForm('new')}>➕ {t('newBooking')}</Button>}>{t('bookings')}</PageTitle>
+
+      <div className="flex items-center gap-1 mb-4">
+        <button className="w-10 h-14 rounded-xl bg-white border text-xl" onClick={() => setWeekStart(addDays(weekStart, -7))}>{lang === 'en' ? '‹' : '›'}</button>
+        <div className="grid grid-cols-7 gap-1 flex-1">
+          {days.map((d) => {
+            const sel = ymd(d) === ymd(day)
+            const n = countFor(d)
+            const isToday = ymd(d) === ymd(new Date())
+            return (
+              <button key={ymd(d)} onClick={() => setDay(d)}
+                className={`rounded-xl py-2 text-xs font-bold border-2 ${sel ? 'bg-brand-600 text-white border-brand-600' : isToday ? 'bg-brand-50 border-brand-500' : 'bg-white border-stone-200'}`}>
+                <div>{fmtDay(d, lang).split(' ')[0]}</div>
+                <div className="text-lg num">{d.getDate()}</div>
+                <div className={`text-[10px] ${n ? '' : 'invisible'}`}>{'●'.repeat(Math.min(n, 3))}</div>
+              </button>
+            )
+          })}
+        </div>
+        <button className="w-10 h-14 rounded-xl bg-white border text-xl" onClick={() => setWeekStart(addDays(weekStart, 7))}>{lang === 'en' ? '›' : '‹'}</button>
+      </div>
+
+      <h2 className="font-bold text-stone-500 mb-2">{fmtDate(day, lang)}</h2>
+      {loading ? <Loading /> : dayList.length === 0 ? <Empty text={t('noBookings')} /> : (
+        <div className="space-y-3">{dayList.map((b) => <BookingCard key={b.id} b={b} onClick={() => setDetail(b)} />)}</div>
+      )}
+
+      <BookingForm value={form} defaultDay={day} onClose={() => setForm(null)} onSaved={reload} />
+      <BookingDetail b={detail} onClose={() => setDetail(null)} onChanged={reload} onEdit={(b) => { setDetail(null); setForm(b) }} />
+    </div>
+  )
+}
+
+function hoursBetween(a: string, b: string) { return Math.max(0, (new Date(b).getTime() - new Date(a).getTime()) / 36e5) }
+
+export function BookingForm({ value, defaultDay, onClose, onSaved }: { value: Booking | 'new' | null; defaultDay?: Date; onClose: () => void; onSaved: () => void }) {
+  const { t } = useI18n()
+  const [eqs, setEqs] = useState<Equipment[]>([])
+  const [custs, setCusts] = useState<Customer[]>([])
+  const [workers, setWorkers] = useState<Profile[]>([])
+  const [accs, setAccs] = useState<Account[]>([])
+  const [eq, setEq] = useState('')
+  const [cust, setCust] = useState('')
+  const [newCust, setNewCust] = useState<{ name: string; phone: string } | null>(null)
+  const [start, setStart] = useState('')
+  const [end, setEnd] = useState('')
+  const [ptype, setPtype] = useState<PricingType>('hour')
+  const [qty, setQty] = useState('1')
+  const [rate, setRate] = useState('')
+  const [worker, setWorker] = useState('')
+  const [location, setLocation] = useState('')
+  const [notes, setNotes] = useState('')
+  const [deposit, setDeposit] = useState('')
+  const [depAcc, setDepAcc] = useState('')
+  const [busy, setBusy] = useState(false)
+  const editing = value && value !== 'new' ? value : null
+
+  useEffect(() => {
+    if (!value) return
+    Promise.all([loadEquipment(), loadCustomers(), loadStaff(), loadStaffAccounts()]).then(([e, c, w, a]) => {
+      setEqs(e); setCusts(c); setWorkers(w.filter((x) => x.active)); setAccs(a); setDepAcc(a[0]?.id ?? '')
+      if (!editing) {
+        const first = e.find((x) => x.status === 'available') ?? e[0]
+        setEq((cur) => cur || first?.id || '')
+        setPtype(first?.rate_hour ? 'hour' : first?.rate_day ? 'day' : first?.rate_trip ? 'trip' : 'hour')
+        setRate((cur) => cur || String(first?.rate_hour ?? first?.rate_day ?? first?.rate_trip ?? ''))
+      }
+    })
+    setNewCust(null); setDeposit('')
+    if (editing) {
+      setEq(editing.equipment_id); setCust(editing.customer_id ?? ''); setWorker(editing.worker_id ?? '')
+      setStart(localDT(new Date(editing.start_at))); setEnd(localDT(new Date(editing.end_at)))
+      setPtype(editing.pricing_type); setQty(String(editing.qty)); setRate(String(editing.rate))
+      setLocation(editing.location ?? ''); setNotes(editing.notes ?? '')
+    } else {
+      const d = new Date(defaultDay ?? new Date())
+      const s = new Date(d); s.setHours(7, 0, 0, 0)
+      const e2 = new Date(d); e2.setHours(17, 0, 0, 0)
+      setStart(localDT(s)); setEnd(localDT(e2)); setCust(''); setWorker(''); setLocation(''); setNotes(''); setQty('10'); setEq(''); setRate('')
+    }
+  }, [value]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const curEq = eqs.find((e) => e.id === eq)
+  function pickPricing(p: PricingType, e = curEq) {
+    setPtype(p)
+    const r = p === 'hour' ? e?.rate_hour : p === 'day' ? e?.rate_day : e?.rate_trip
+    if (r != null) setRate(String(r))
+    autoQty(p, start, end)
+  }
+  function autoQty(p: PricingType, s: string, e: string) {
+    if (!s || !e) return
+    const h = hoursBetween(s, e)
+    if (p === 'hour') setQty(String(Math.round(h * 10) / 10 || 1))
+    else if (p === 'day') setQty(String(Math.max(1, Math.ceil(h / 24))))
+  }
+
+  async function save() {
+    if (!eq || !start || !end) return
+    if (new Date(end) <= new Date(start)) return toast(t('endBeforeStart'), true)
+    setBusy(true)
+    try {
+      let customer_id = cust || null
+      if (newCust?.name) {
+        const c = must(await supabase.from('customers').insert({ name: newCust.name, phone: newCust.phone || null }).select('id').single()) as { id: string }
+        customer_id = c.id
+      }
+      const row = {
+        equipment_id: eq, customer_id, worker_id: worker || null,
+        start_at: new Date(start).toISOString(), end_at: new Date(end).toISOString(),
+        pricing_type: ptype, qty: Number(qty) || 1, rate: Number(rate) || 0,
+        location: location || null, notes: notes || null,
+      }
+      const saved = must(editing
+        ? await supabase.from('bookings').update(row).eq('id', editing.id).select('id').single()
+        : await supabase.from('bookings').insert(row).select('id').single()) as { id: string }
+      const dep = Number(deposit)
+      if (!editing && dep > 0 && depAcc) {
+        const cats = await loadCategories()
+        const cat = cats.find((c) => c.name_en === 'Equipment rent') ?? cats.find((c) => c.kind === 'income')
+        must(await supabase.from('transactions').insert({
+          kind: 'income', amount: dep, account_id: depAcc, category_id: cat?.id,
+          equipment_id: eq, booking_id: saved.id, customer_id, notes: t('deposit'),
+        }))
+      }
+      toast(t('saved'))
+      onSaved()
+      onClose()
+    } catch (e) {
+      toast(errText(e, t), true)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const total = (Number(qty) || 0) * (Number(rate) || 0)
+  const qtyUnit = ptype === 'hour' ? t('hours') : ptype === 'day' ? t('days') : t('trips')
+
+  return (
+    <Sheet open={!!value} onClose={onClose} title={editing ? t('edit') : t('newBooking')}>
+      <Field label={t('equipment')}>
+        <Select value={eq} onChange={(e) => {
+          setEq(e.target.value)
+          const ne = eqs.find((x) => x.id === e.target.value)
+          pickPricing(ptype, ne)
+        }}>
+          {eqs.map((e) => <option key={e.id} value={e.id}>🚜 {e.name}{e.status !== 'available' ? ` (${t(e.status)})` : ''}</option>)}
+        </Select>
+      </Field>
+
+      <Field label={t('customer')}>
+        {newCust ? (
+          <div className="grid grid-cols-2 gap-2">
+            <Input placeholder={t('name')} value={newCust.name} onChange={(e) => setNewCust({ ...newCust, name: e.target.value })} />
+            <Input placeholder={t('phone')} type="tel" dir="ltr" value={newCust.phone} onChange={(e) => setNewCust({ ...newCust, phone: e.target.value })} />
+            <button type="button" className="col-span-2 text-sm underline text-stone-500" onClick={() => setNewCust(null)}>{t('cancel')}</button>
+          </div>
+        ) : (
+          <div className="flex gap-2">
+            <Select value={cust} onChange={(e) => setCust(e.target.value)}>
+              <option value="">{t('noCustomer')}</option>
+              {custs.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </Select>
+            <Button type="button" variant="light" onClick={() => setNewCust({ name: '', phone: '' })}>➕</Button>
+          </div>
+        )}
+      </Field>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-2">
+        <Field label={t('start')}><Input type="datetime-local" value={start} onChange={(e) => { setStart(e.target.value); autoQty(ptype, e.target.value, end) }} /></Field>
+        <Field label={t('end')}><Input type="datetime-local" value={end} onChange={(e) => { setEnd(e.target.value); autoQty(ptype, start, e.target.value) }} /></Field>
+      </div>
+
+      <Field label={t('pricing')}>
+        <Choice value={ptype} onChange={(p) => pickPricing(p)} options={[
+          { v: 'hour', label: `⏱️ ${t('hour')}` }, { v: 'day', label: `📆 ${t('day')}` }, { v: 'trip', label: `🚚 ${t('trip')}` },
+        ]} />
+      </Field>
+
+      <div className="grid grid-cols-2 gap-2">
+        <Field label={`${t('qty')} (${qtyUnit})`}><NumInput value={qty} onChange={setQty} /></Field>
+        <Field label={t('price')}><NumInput value={rate} onChange={setRate} /></Field>
+      </div>
+      <div className="bg-brand-50 rounded-xl p-3 mb-3 flex justify-between font-extrabold text-lg">
+        <span>{t('total')}</span><Money v={total} />
+      </div>
+
+      <Field label={t('worker')}>
+        <Select value={worker} onChange={(e) => setWorker(e.target.value)}>
+          <option value="">{t('noWorker')}</option>
+          {workers.map((w) => <option key={w.id} value={w.id}>👷 {w.name}</option>)}
+        </Select>
+      </Field>
+      <Field label={`${t('location')} (${t('optional')})`}><Input value={location} onChange={(e) => setLocation(e.target.value)} /></Field>
+
+      {!editing && (
+        <div className="grid grid-cols-2 gap-2">
+          <Field label={`${t('deposit')} (${t('optional')})`}><NumInput value={deposit} onChange={setDeposit} placeholder="0" /></Field>
+          <Field label={t('account')}>
+            <Select value={depAcc} onChange={(e) => setDepAcc(e.target.value)}>
+              {accs.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+            </Select>
+          </Field>
+        </div>
+      )}
+      <Field label={`${t('notes')} (${t('optional')})`}><TextArea value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
+
+      <Button big className="w-full" disabled={busy} onClick={save}>{busy ? '…' : `✓ ${t('save')}`}</Button>
+    </Sheet>
+  )
+}
+
+export function BookingDetail({ b, onClose, onChanged, onEdit }: { b: Booking | null; onClose: () => void; onChanged: () => void; onEdit?: (b: Booking) => void }) {
+  const { t, lang } = useI18n()
+  const [paid, setPaid] = useState(0)
+  const [tx, setTx] = useState<TxPreset | null>(null)
+  const [rentCat, setRentCat] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!b) return
+    supabase.from('transactions').select('amount').eq('booking_id', b.id).eq('kind', 'income')
+      .then(({ data }) => setPaid((data ?? []).reduce((s, r) => s + Number(r.amount), 0)))
+    loadCategories().then((c) => setRentCat(c.find((x) => x.name_en === 'Equipment rent')?.id ?? null))
+  }, [b, tx])
+
+  if (!b) return null
+  const remaining = Math.max(0, Number(b.total) - paid)
+
+  async function setStatus(s: BookingStatus) {
+    if (!b) return
+    if (s === 'cancelled' && !confirm(t('cancelBooking') + '؟')) return
+    const { error } = await supabase.from('bookings').update({ status: s }).eq('id', b.id)
+    if (error) return toast(errText(error, t), true)
+    toast(t('saved')); onChanged(); onClose()
+  }
+  async function remove() {
+    if (!b || !confirm(t('confirmDelete'))) return
+    const { error } = await supabase.from('bookings').delete().eq('id', b.id)
+    if (error) return toast(errText(error, t), true)
+    toast(t('saved')); onChanged(); onClose()
+  }
+
+  return (
+    <>
+      <Sheet open={!!b && !tx} onClose={onClose} title={`🚜 ${b.equipment?.name ?? ''}`}>
+        <div className="space-y-2 text-lg mb-4">
+          <div className="flex justify-between"><span className="text-stone-500">{t('status')}</span><Badge tone={statusTone[b.status]}>{t(b.status)}</Badge></div>
+          <div className="flex justify-between"><span className="text-stone-500">{t('customer')}</span>
+            <span className="font-bold">{b.customer?.name ?? '—'} {b.customer?.phone && <a className="text-sky-700 ms-1" href={`tel:${b.customer.phone}`}>📞</a>}</span></div>
+          <div className="flex justify-between"><span className="text-stone-500">{t('worker')}</span><span className="font-bold">{b.worker?.name ?? '—'}</span></div>
+          <div className="flex justify-between"><span className="text-stone-500">{t('start')}</span><span className="font-bold">{fmtDateTime(b.start_at, lang)}</span></div>
+          <div className="flex justify-between"><span className="text-stone-500">{t('end')}</span><span className="font-bold">{fmtDateTime(b.end_at, lang)}</span></div>
+          {b.location && <div className="flex justify-between"><span className="text-stone-500">{t('location')}</span><span className="font-bold">{b.location}</span></div>}
+          <div className="flex justify-between"><span className="text-stone-500">{t('pricing')}</span><span className="font-bold"><span className="num">{b.qty}</span> × <Money v={b.rate} /> ({t(b.pricing_type)})</span></div>
+          {(b.meter_start != null || b.meter_end != null) && (
+            <div className="flex justify-between"><span className="text-stone-500">{t('meter')}</span><span className="font-bold num">{b.meter_start ?? '—'} → {b.meter_end ?? '—'}</span></div>
+          )}
+          {b.notes && <div className="text-stone-600 bg-white rounded-xl p-2">{b.notes}</div>}
+        </div>
+        <div className="grid grid-cols-3 gap-2 mb-4 text-center">
+          <div className="bg-white rounded-xl p-2 border"><div className="text-xs text-stone-500">{t('total')}</div><div className="font-extrabold"><Money v={b.total} /></div></div>
+          <div className="bg-emerald-50 rounded-xl p-2 border border-emerald-200"><div className="text-xs text-stone-500">{t('paid')}</div><div className="font-extrabold text-emerald-700"><Money v={paid} /></div></div>
+          <div className="bg-rose-50 rounded-xl p-2 border border-rose-200"><div className="text-xs text-stone-500">{t('remaining')}</div><div className="font-extrabold text-rose-700"><Money v={remaining} /></div></div>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          {b.status !== 'cancelled' && (
+            <Button variant="green" className="col-span-2" big onClick={() => setTx({ kind: 'income', booking_id: b.id, customer_id: b.customer_id, equipment_id: b.equipment_id, amount: remaining || undefined, category_id: rentCat })}>
+              💵 {t('receivePayment')}
+            </Button>
+          )}
+          {b.status === 'booked' && <Button variant="light" onClick={() => setStatus('in_progress')}>{t('startWork')}</Button>}
+          {b.status === 'in_progress' && <Button variant="light" onClick={() => setStatus('done')}>{t('finishWork')}</Button>}
+          {onEdit && b.status !== 'cancelled' && <Button variant="light" onClick={() => onEdit(b)}>✏️ {t('edit')}</Button>}
+          {b.status !== 'cancelled' && b.status !== 'done' && <Button variant="light" onClick={() => setStatus('cancelled')}>🚫 {t('cancelBooking')}</Button>}
+          {b.status === 'cancelled' && <Button variant="red" onClick={remove}>🗑️ {t('delete')}</Button>}
+        </div>
+      </Sheet>
+      <TxSheet preset={tx} onClose={() => setTx(null)} onSaved={onChanged} />
+    </>
+  )
+}
