@@ -4,7 +4,8 @@ export type Role = 'owner' | 'worker'
 export interface Profile { id: string; name: string; phone: string; role: Role; lang: Lang; can_collect: boolean; active: boolean }
 export interface Equipment { id: string; name: string; kind: string | null; plate_no: string | null; status: 'available' | 'maintenance' | 'out_of_service'; rate_hour: number | null; rate_day: number | null; rate_trip: number | null; meter_hours: number; notes: string | null; active: boolean }
 export interface Customer { id: string; name: string; phone: string | null; notes?: string | null }
-export interface Account { id: string; name: string; type: 'cash' | 'card' | 'bank'; bank_name?: string | null; iban?: string | null; opening_balance?: number; active?: boolean; balance?: number }
+export interface Establishment { id: string; name: string; is_main: boolean; sort: number }
+export interface Account { id: string; name: string; type: 'cash' | 'card' | 'bank'; establishment_id: string; bank_name?: string | null; iban?: string | null; opening_balance?: number; active?: boolean; balance?: number }
 export interface Category { id: string; kind: 'income' | 'expense'; name_ar: string; name_en: string; name_ur: string; icon: string; sort: number; active: boolean }
 export interface Unit { id: string; name_ar: string; name_en: string; name_ur: string }
 export type PricingType = 'hour' | 'day' | 'trip'
@@ -19,7 +20,7 @@ export interface Booking {
 export interface Tx {
   id: string; kind: 'income' | 'expense' | 'transfer'; amount: number; tx_date: string
   category_id: string | null; equipment_id: string | null; booking_id: string | null; customer_id: string | null
-  account_id: string; to_account_id: string | null; invoice_path: string | null; notes: string | null; created_by: string | null; created_at: string
+  account_id: string; to_account_id: string | null; establishment_id: string; to_establishment_id: string | null; custom_category: string | null; invoice_path: string | null; notes: string | null; created_by: string | null; created_at: string
   category?: Pick<Category, 'name_ar' | 'name_en' | 'name_ur' | 'icon'> | null
   equipment?: { name: string } | null
   account?: { name: string } | null

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
 import { locName, useI18n } from '../lib/i18n'
-import { errText, loadCategories, loadEquipment, loadStaffAccounts, loadStaffCustomers, must } from '../lib/data'
+import { errText, loadCategories, loadEquipment, loadMainAccounts, loadStaffCustomers, must } from '../lib/data'
 import { qtyFmt, ymd } from '../lib/format'
 import type { Account, Customer, Equipment, Item } from '../lib/types'
 import { Button, Choice, Field, Input, NumInput, Select, Sheet, TextArea, toast } from './ui'
@@ -34,7 +34,7 @@ export function StockSheet({ open, itemId, type: initType, onClose, onSaved }: {
     setType(initType ?? 'out'); setQty(''); setEq(''); setNotes(''); setDate(ymd()); setWithMoney(false); setAmount(''); setCust('')
     Promise.all([
       supabase.from('inventory_items').select('*, unit:units(*)').eq('active', true).order('name'),
-      loadEquipment(), loadStaffAccounts(), loadStaffCustomers(),
+      loadEquipment(), loadMainAccounts(), loadStaffCustomers(),
     ]).then(([i, e, a, c]) => {
       const list = (i.data ?? []) as Item[]
       setItems(list); setEqs(e); setAccs(a); setCusts(c)
@@ -98,7 +98,7 @@ export function StockSheet({ open, itemId, type: initType, onClose, onSaved }: {
   if (isOwner) typeOpts.push({ v: 'adjust', label: `🧮 ${t('adjust')}` })
 
   return (
-    <Sheet open={open} onClose={onClose} title={type === 'in' ? t('stockIn') : type === 'out' ? t('stockOut') : t('adjust')}>
+    <Sheet open={open} onClose={onClose} title={type === 'in' ? t('stockIn') : type === 'out' ? t('stockOut') : t('adjust')} footer={<Button big disabled={busy || !item} onClick={save}>{busy ? '…' : `✓ ${t('save')}`}</Button>}>
       <div className="mb-4"><Choice value={type} onChange={(v) => { setType(v); setWithMoney(false) }} options={typeOpts} cols={typeOpts.length} /></div>
       <Field label={t('item')}>
         <Select value={item} onChange={(e) => setItem(e.target.value)}>
@@ -147,7 +147,6 @@ export function StockSheet({ open, itemId, type: initType, onClose, onSaved }: {
         <Field label={t('date')}><Input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></Field>
         <Field label={`${t('notes')} (${t('optional')})`}><TextArea rows={1} value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
       </div>
-      <Button big className="w-full" disabled={busy || !item} onClick={save}>{busy ? '…' : `✓ ${t('save')}`}</Button>
     </Sheet>
   )
 }

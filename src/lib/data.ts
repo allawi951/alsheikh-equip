@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { supabase } from './supabase'
-import type { Account, Category, Customer, Equipment, Profile, Unit } from './types'
+import type { Account, Category, Customer, Equipment, Establishment, Profile, Unit } from './types'
 
 /** Tiny data hook: runs `fn`, re-runs when deps change, exposes reload(). */
 export function useLoad<T>(fn: () => PromiseLike<T>, deps: unknown[] = []) {
@@ -50,4 +50,17 @@ export function errText(e: unknown, t: (k: string) => string) {
   if (m.includes('bad_pin')) return t('badPin')
   if (m.includes('foreign key')) return t('inUse')
   return `${t('error')}: ${m}`
+}
+
+export const loadEstablishments = async () =>
+  must(await supabase.from('establishments').select('*').order('sort')) as Establishment[]
+
+/** True for the "other income / other expense" categories that need a typed label. */
+export const isOtherCategory = (c: { name_en: string } | null | undefined) => !!c && /\bother\b/i.test(c.name_en)
+
+/** Accounts of the main establishment only (bookings, stock sales and purchases belong to it). */
+export const loadMainAccounts = async () => {
+  const [a, e] = await Promise.all([loadStaffAccounts(), loadEstablishments()])
+  const main = e.find((x) => x.is_main)?.id
+  return a.filter((x) => x.establishment_id === main)
 }

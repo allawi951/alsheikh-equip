@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { useI18n } from '../lib/i18n'
-import { errText, loadCategories, loadCustomers, loadEquipment, loadStaff, loadStaffAccounts, must, useLoad } from '../lib/data'
+import { errText, loadCategories, loadCustomers, loadEquipment, loadStaff, loadMainAccounts, must, useLoad } from '../lib/data'
 import { addDays, fmtDate, fmtDateTime, fmtDay, fmtTime, localDT, startOfDay, ymd } from '../lib/format'
 import type { Account, Booking, BookingStatus, Customer, Equipment, PricingType, Profile } from '../lib/types'
 import { Badge, Button, Card, Choice, Empty, Field, Input, Loading, Money, NumInput, PageTitle, Select, Sheet, TextArea, toast } from '../components/ui'
@@ -116,7 +116,7 @@ export function BookingForm({ value, defaultDay, onClose, onSaved }: { value: Bo
 
   useEffect(() => {
     if (!value) return
-    Promise.all([loadEquipment(), loadCustomers(), loadStaff(), loadStaffAccounts()]).then(([e, c, w, a]) => {
+    Promise.all([loadEquipment(), loadCustomers(), loadStaff(), loadMainAccounts()]).then(([e, c, w, a]) => {
       setEqs(e); setCusts(c); setWorkers(w.filter((x) => x.active)); setAccs(a); setDepAcc(a[0]?.id ?? '')
       if (!editing) {
         const first = e.find((x) => x.status === 'available') ?? e[0]
@@ -195,7 +195,7 @@ export function BookingForm({ value, defaultDay, onClose, onSaved }: { value: Bo
   const qtyUnit = ptype === 'hour' ? t('hours') : ptype === 'day' ? t('days') : t('trips')
 
   return (
-    <Sheet open={!!value} onClose={onClose} title={editing ? t('edit') : t('newBooking')}>
+    <Sheet open={!!value} onClose={onClose} title={editing ? t('edit') : t('newBooking')} footer={<Button big disabled={busy} onClick={save}>{busy ? '…' : `✓ ${t('save')}`}</Button>}>
       <Field label={t('equipment')}>
         <Select value={eq} onChange={(e) => {
           setEq(e.target.value)
@@ -263,7 +263,6 @@ export function BookingForm({ value, defaultDay, onClose, onSaved }: { value: Bo
       )}
       <Field label={`${t('notes')} (${t('optional')})`}><TextArea value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
 
-      <Button big className="w-full" disabled={busy} onClick={save}>{busy ? '…' : `✓ ${t('save')}`}</Button>
     </Sheet>
   )
 }

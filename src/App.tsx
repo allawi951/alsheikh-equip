@@ -82,7 +82,7 @@ function OwnerShell({ children }: { children: ReactNode }) {
   const moreActive = MORE.some((m) => loc.pathname.startsWith(m.to))
   return (
     <div className="min-h-dvh pb-24 md:pb-6">
-      <header className="bg-brand-600 text-white px-4 py-3 flex items-center justify-between sticky top-0 z-30 no-print">
+      <header className="bg-brand-600 text-white px-4 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top))] flex items-center justify-between sticky top-0 z-30 no-print">
         <div className="flex items-center gap-2 min-w-0">
           <img src={`${import.meta.env.BASE_URL}icon.svg`} className="w-9 h-9 rounded-xl" alt="" />
           <div className="min-w-0">
@@ -106,7 +106,7 @@ function OwnerShell({ children }: { children: ReactNode }) {
         ))}
       </nav>
 
-      <main className="md:ms-56"><div className="p-4 max-w-4xl mx-auto">{children}</div></main>
+      <main className="md:ms-56 print:ms-0"><div className="p-4 max-w-4xl mx-auto">{children}</div></main>
 
       {/* bottom nav for phones */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 bg-white border-t border-stone-200 grid grid-cols-5 z-30 pb-[env(safe-area-inset-bottom)] no-print">

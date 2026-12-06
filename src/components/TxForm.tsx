@@ -2,10 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
 import { locName, useI18n } from '../lib/i18n'
-import { errText, loadCategories, loadEquipment, loadStaffAccounts, loadStaffCustomers, must } from '../lib/data'
+import { errText, isOtherCategory, loadCategories, loadEquipment, loadEstablishments, loadStaffAccounts, loadStaffCustomers, must } from '../lib/data'
 import { uploadInvoice } from '../lib/upload'
 import { ymd } from '../lib/format'
-import type { Account, Category, Customer, Equipment } from '../lib/types'
+import type { Account, Category, Customer, Equipment, Establishment } from '../lib/types'
 import { Button, Choice, Field, Input, NumInput, Select, Sheet, TextArea, toast } from './ui'
 
 export interface TxPreset {
@@ -15,6 +15,7 @@ export interface TxPreset {
   customer_id?: string | null
   amount?: number
   category_id?: string | null
+  establishment_id?: string | null
 }
 
 const accIcon = { cash: '💵', card: '💳', bank: '🏦' } as const
@@ -34,6 +35,9 @@ export function TxSheet({ preset, onClose, onSaved }: { preset: TxPreset | null;
   const [toAcc, setToAcc] = useState<string>('')
   const [eq, setEq] = useState<string>('')
   const [cust, setCust] = useState<string>('')
+  const [ests, setEsts] = useState<Establishment[]>([])
+  const [est, setEst] = useState<string>('')
+  const [custom, setCustom] = useState('')
   const [date, setDate] = useState(ymd())
   const [notes, setNotes] = useState('')
   const [file, setFile] = useState<File | null>(null)
@@ -52,13 +56,31 @@ export function TxSheet({ preset, onClose, onSaved }: { preset: TxPreset | null;
     setNotes('')
     setFile(null)
     setToAcc('')
-    Promise.all([loadCategories(), loadStaffAccounts(), loadEquipment(), loadStaffCustomers()]).then(([c, a, e, cu]) => {
-      setCats(c); setAccs(a); setEqs(e); setCusts(cu)
-      let last = ''
-      try { last = localStorage.getItem('lastAccount') ?? '' } catch { /* ignore */ }
-      setAcc(a.find((x) => x.id === last)?.id ?? a[0]?.id ?? '')
+    setCustom('')
+    Promise.all([loadCategories(), loadStaffAccounts(), loadEquipment(), loadStaffCustomers(), loadEstablishments()]).then(([c, a, e, cu, es]) => {
+      setCats(c); setAccs(a); setEqs(e); setCusts(cu); setEsts(es)
+      let last = '', lastEst = ''
+      try { last = localStorage.getItem('lastAccount') ?? ''; lastEst = localStorage.getItem('lastEst') ?? '' } catch { /* ignore */ }
+      const main = es.find((x) => x.is_main)?.id ?? es[0]?.id ?? ''
+      // bookings and machine expenses always belong to the main establishment
+      const chosen = preset.booking_id || preset.equipment_id ? main : es.find((x) => x.id === preset.establishment_id)?.id ?? es.find((x) => x.id === lastEst)?.id ?? main
+      setEst(chosen)
+      const mine = a.filter((x) => x.establishment_id === chosen)
+      setAcc(mine.find((x) => x.id === last)?.id ?? mine[0]?.id ?? '')
     })
   }, [preset])
+
+  function pickEst(id: string) {
+    setEst(id)
+    setAcc(accs.find((x) => x.establishment_id === id)?.id ?? '')
+    setToAcc('')
+    if (!ests.find((x) => x.id === id)?.is_main) setEq('')
+  }
+  const estAccs = useMemo(() => accs.filter((a) => a.establishment_id === est), [accs, est])
+  const isMainEst = !!ests.find((x) => x.id === est)?.is_main
+  const estLabel = (e: Establishment | undefined) => (e ? (e.is_main ? t('myEst') : e.name) : '')
+  const selectedCat = cats.find((c) => c.id === cat)
+  const needsCustom = kind !== 'transfer' && isOtherCategory(selectedCat)
 
   const kindCats = useMemo(() => cats.filter((c) => c.kind === kind), [cats, kind])
   const preview = useMemo(() => (file ? URL.createObjectURL(file) : null), [file])
@@ -69,6 +91,7 @@ export function TxSheet({ preset, onClose, onSaved }: { preset: TxPreset | null;
     if (!acc) return toast(t('chooseAccount'), true)
     if (kind !== 'transfer' && !cat) return toast(t('chooseCategory'), true)
     if (kind === 'transfer' && (!toAcc || toAcc === acc)) return toast(t('chooseAccount'), true)
+    if (needsCustom && !custom.trim()) return toast(t('otherRequired'), true)
     setBusy(true)
     try {
       const invoice_path = file && profile ? await uploadInvoice(file, profile.id) : null
@@ -76,12 +99,13 @@ export function TxSheet({ preset, onClose, onSaved }: { preset: TxPreset | null;
         kind, amount: amt, tx_date: date, account_id: acc,
         to_account_id: kind === 'transfer' ? toAcc : null,
         category_id: kind === 'transfer' ? null : cat,
-        equipment_id: kind === 'transfer' ? null : eq || null,
+        equipment_id: kind === 'transfer' || !isMainEst ? null : eq || null,
+        custom_category: needsCustom ? custom.trim() : null,
         customer_id: kind === 'income' ? cust || null : null,
         booking_id: preset?.booking_id ?? null,
         notes: notes || null, invoice_path,
       }))
-      try { localStorage.setItem('lastAccount', acc) } catch { /* ignore */ }
+      try { localStorage.setItem('lastAccount', acc); localStorage.setItem('lastEst', est) } catch { /* ignore */ }
       toast(t('saved'))
       onSaved?.()
       onClose()
@@ -96,7 +120,7 @@ export function TxSheet({ preset, onClose, onSaved }: { preset: TxPreset | null;
   const tone = kind === 'income' ? 'green' : kind === 'expense' ? 'red' : 'primary'
 
   return (
-    <Sheet open={!!preset} onClose={onClose} title={title}>
+    <Sheet open={!!preset} onClose={onClose} title={title} footer={<Button big variant={tone} disabled={busy} onClick={save}>{busy ? '…' : `✓ ${t('save')}`}</Button>}>
       {isOwner && !preset?.booking_id && (
         <div className="mb-4">
           <Choice value={kind} onChange={(k) => { setKind(k); setCat('') }} options={[
@@ -105,6 +129,15 @@ export function TxSheet({ preset, onClose, onSaved }: { preset: TxPreset | null;
             { v: 'transfer', label: `🔁 ${t('transfer')}` },
           ]} />
         </div>
+      )}
+
+      {ests.length > 1 && !preset?.booking_id && (
+        <Field label={t('forEst')}>
+          <Choice value={est} onChange={pickEst} cols={ests.length} options={ests.map((e) => ({
+            v: e.id, label: <span className="text-lg">{e.is_main ? '🏢' : '👴'} {estLabel(e)}</span>,
+            cls: e.is_main ? 'border-brand-600 bg-brand-50 text-brand-700' : 'border-violet-600 bg-violet-50 text-violet-800',
+          }))} />
+        </Field>
       )}
 
       <Field label={t('amount')}>
@@ -121,12 +154,19 @@ export function TxSheet({ preset, onClose, onSaved }: { preset: TxPreset | null;
               </button>
             ))}
           </div>
+          {needsCustom && (
+            <div className="mt-3">
+              <Input autoFocus value={custom} onChange={(e) => setCustom(e.target.value)}
+                placeholder={kind === 'income' ? t('otherTypeIncome') : t('otherTypeExpense')}
+                className="!border-2 !border-amber-400 bg-amber-50" />
+            </div>
+          )}
         </Field>
       )}
 
       <Field label={kind === 'transfer' ? t('fromAccount') : t('account')}>
         <div className="grid grid-cols-2 gap-2">
-          {accs.map((a) => (
+          {estAccs.map((a) => (
             <button type="button" key={a.id} onClick={() => setAcc(a.id)}
               className={`rounded-xl p-3 border-2 font-bold text-start ${acc === a.id ? 'border-brand-600 bg-brand-50' : 'border-stone-200 bg-white'}`}>
               {accIcon[a.type]} {a.name}
@@ -142,13 +182,14 @@ export function TxSheet({ preset, onClose, onSaved }: { preset: TxPreset | null;
               <button type="button" key={a.id} onClick={() => setToAcc(a.id)}
                 className={`rounded-xl p-3 border-2 font-bold text-start ${toAcc === a.id ? 'border-brand-600 bg-brand-50' : 'border-stone-200 bg-white'}`}>
                 {accIcon[a.type]} {a.name}
+                {a.establishment_id !== est && <div className="text-xs text-violet-700">{estLabel(ests.find((e) => e.id === a.establishment_id))}</div>}
               </button>
             ))}
           </div>
         </Field>
       )}
 
-      {kind !== 'transfer' && !preset?.booking_id && (
+      {kind !== 'transfer' && !preset?.booking_id && isMainEst && (
         <Field label={t('forWhat')}>
           <Select value={eq} onChange={(e) => setEq(e.target.value)}>
             <option value="">🏢 {t('general')}</option>
@@ -186,7 +227,6 @@ export function TxSheet({ preset, onClose, onSaved }: { preset: TxPreset | null;
         <Field label={`${t('notes')} (${t('optional')})`}><TextArea rows={1} value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
       </div>
 
-      <Button big variant={tone} className="w-full mt-2" disabled={busy} onClick={save}>{busy ? '…' : `✓ ${t('save')}`}</Button>
     </Sheet>
   )
 }

@@ -20,3 +20,11 @@ input, select, textarea, button { font: inherit; }
   body { background: #fff; }
   .print-full { box-shadow: none !important; border: 0 !important; }
 }
+
+@media print {
+  @page { size: A4 portrait; margin: 12mm; }
+  html, body { background: #fff !important; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  main > div { max-width: none !important; padding: 0 !important; }
+  .print-doc { font-size: 16px; }
+}

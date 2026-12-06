@@ -21,13 +21,13 @@ export default function Login() {
 
   return (
     <div className="min-h-dvh flex flex-col">
-      <div className="bg-brand-600 text-white px-6 pt-10 pb-16 text-center relative">
-        <div className="absolute top-4 end-4"><LangSwitch dark /></div>
+      <div className="bg-brand-600 text-white px-6 pt-[calc(2.5rem+env(safe-area-inset-top))] pb-16 text-center relative">
+        <div className="absolute top-[calc(1rem+env(safe-area-inset-top))] end-4"><LangSwitch dark /></div>
         <img src={`${import.meta.env.BASE_URL}icon.svg`} className="w-20 h-20 mx-auto rounded-3xl shadow-lg" alt="" />
         <h1 className="text-3xl font-extrabold mt-4">{t('appName')}</h1>
         <p className="opacity-90 mt-1">{t('orgName')}</p>
       </div>
-      <form onSubmit={submit} className="bg-white -mt-8 mx-4 rounded-3xl shadow-lg p-6 max-w-md sm:mx-auto sm:w-full">
+      <form onSubmit={submit} className="relative z-10 bg-white -mt-8 mx-4 rounded-3xl shadow-lg p-6 max-w-md sm:mx-auto sm:w-full">
         <Field label={t('phone')}>
           <Input type="tel" inputMode="tel" autoComplete="username" dir="ltr" className="num text-center !text-2xl tracking-widest"
             placeholder="05xxxxxxxx" value={phone} onChange={(e) => setPhone(toLatinDigits(e.target.value))} />

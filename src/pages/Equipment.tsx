@@ -84,7 +84,7 @@ function EquipmentForm({ value, onClose, onSaved }: { value: Equipment | 'new' |
   }
 
   return (
-    <Sheet open={!!value} onClose={onClose} title={editing ? t('edit') : t('newEquipment')}>
+    <Sheet open={!!value} onClose={onClose} title={editing ? t('edit') : t('newEquipment')} footer={<Button big disabled={busy} onClick={save}>✓ {t('save')}</Button>}>
       <Field label={t('equipmentName')}><Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="شيول 950 / حفار CAT" /></Field>
       <div className="grid grid-cols-2 gap-2">
         <Field label={t('kind')}><Input value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })} /></Field>
@@ -105,7 +105,6 @@ function EquipmentForm({ value, onClose, onSaved }: { value: Equipment | 'new' |
       {editing && (
         <label className="flex items-center gap-3 mb-3 font-bold"><input type="checkbox" className="w-6 h-6" checked={f.active} onChange={(e) => setF({ ...f, active: e.target.checked })} />{t('active')}</label>
       )}
-      <Button big className="w-full" disabled={busy} onClick={save}>✓ {t('save')}</Button>
     </Sheet>
   )
 }

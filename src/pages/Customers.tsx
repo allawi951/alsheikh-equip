@@ -64,11 +64,10 @@ function CustomerForm({ value, onClose, onSaved }: { value: Customer | 'new' | n
     toast(t('saved')); onSaved(); onClose()
   }
   return (
-    <Sheet open={!!value} onClose={onClose} title={editing ? t('edit') : t('newCustomer')}>
+    <Sheet open={!!value} onClose={onClose} title={editing ? t('edit') : t('newCustomer')} footer={<Button big onClick={save}>✓ {t('save')}</Button>}>
       <Field label={t('name')}><Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
       <Field label={t('phone')}><Input type="tel" dir="ltr" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></Field>
       <Field label={`${t('notes')} (${t('optional')})`}><TextArea value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} /></Field>
-      <Button big className="w-full" onClick={save}>✓ {t('save')}</Button>
       {editing && <button onClick={remove} className="mt-4 text-sm text-stone-400 underline">{t('delete')}</button>}
     </Sheet>
   )

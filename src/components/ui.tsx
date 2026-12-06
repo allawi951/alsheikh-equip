@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from 'react'
+import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from 'react'
 import { useI18n } from '../lib/i18n'
 import { toLatinDigits } from '../lib/supabase'
 
@@ -67,9 +67,60 @@ export function TextArea(p: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
   return <textarea rows={2} {...p} className={`${inputCls} ${p.className ?? ''}`} />
 }
 
-/** Bottom sheet modal – full screen on phones. */
-export function Sheet({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
-  const { t } = useI18n()
+/*
+ * Phone/browser "back" closes the top sheet instead of leaving the page.
+ * One history entry is kept while at least one sheet is open.
+ */
+type SheetEntry = { close: () => void; popped: boolean }
+const sheetStack: SheetEntry[] = []
+let historyPushed = false
+let ignorePops = 0
+function syncHistory() {
+  setTimeout(() => {
+    if (sheetStack.length && !historyPushed) {
+      history.pushState({ ...(history.state ?? {}), sheet: true }, '')
+      historyPushed = true
+    } else if (!sheetStack.length && historyPushed) {
+      historyPushed = false
+      ignorePops++
+      history.back()
+    }
+  }, 0)
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('popstate', () => {
+    if (ignorePops) { ignorePops--; return }
+    if (!historyPushed) return
+    historyPushed = false
+    const top = sheetStack[sheetStack.length - 1]
+    if (top) { top.popped = true; top.close() }
+    syncHistory()
+  })
+}
+function useBackButtonClose(open: boolean, onClose: () => void) {
+  const ref = useRef(onClose)
+  ref.current = onClose
+  useEffect(() => {
+    if (!open) return
+    const entry: SheetEntry = { close: () => ref.current(), popped: false }
+    sheetStack.push(entry)
+    syncHistory()
+    return () => {
+      const i = sheetStack.indexOf(entry)
+      if (i >= 0) sheetStack.splice(i, 1)
+      syncHistory()
+    }
+  }, [open])
+}
+
+/**
+ * Full-screen sheet on phones (uses dvh so Safari's toolbars never hide the header),
+ * centered card on larger screens. Header has a clear "Back" button and the footer
+ * always shows the form's action (e.g. Save) next to a Cancel button.
+ */
+export function Sheet({ open, onClose, title, children, footer }: { open: boolean; onClose: () => void; title: string; children: ReactNode; footer?: ReactNode }) {
+  const { t, dir } = useI18n()
+  useBackButtonClose(open, onClose)
   useEffect(() => {
     if (!open) return
     const prev = document.body.style.overflow
@@ -78,13 +129,25 @@ export function Sheet({ open, onClose, title, children }: { open: boolean; onClo
   }, [open])
   if (!open) return null
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center no-print" onClick={onClose}>
-      <div className="bg-stone-50 w-full sm:max-w-lg max-h-[94vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl" onClick={(e) => e.stopPropagation()}>
-        <div className="sticky top-0 bg-stone-50 z-10 flex items-center justify-between px-4 py-3 border-b border-stone-200">
-          <h2 className="text-xl font-extrabold">{title}</h2>
-          <button onClick={onClose} aria-label={t('close')} className="w-10 h-10 rounded-full bg-stone-200 text-xl">✕</button>
+    <div className="fixed inset-0 z-50 bg-black/40 flex items-stretch sm:items-center justify-center no-print" onClick={onClose}>
+      <div
+        className="bg-stone-50 w-full sm:max-w-lg h-dvh sm:h-auto sm:max-h-[90dvh] flex flex-col sm:rounded-3xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog" aria-modal="true" aria-label={title}
+      >
+        <div className="shrink-0 bg-white border-b border-stone-200 pt-[env(safe-area-inset-top)]">
+          <div className="flex items-center gap-2 px-3 py-2.5">
+            <button onClick={onClose} className="shrink-0 flex items-center gap-1 rounded-xl bg-stone-100 active:bg-stone-200 px-3 py-2 font-bold text-stone-700">
+              <span className="text-xl leading-none">{dir === 'rtl' ? '→' : '←'}</span>{t('back')}
+            </button>
+            <h2 className="text-xl font-extrabold truncate flex-1 text-center pe-16">{title}</h2>
+          </div>
         </div>
-        <div className="p-4 pb-8">{children}</div>
+        <div className="flex-1 overflow-y-auto overscroll-contain p-4">{children}</div>
+        <div className="shrink-0 bg-white border-t border-stone-200 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex gap-2">
+          {footer && <div className="flex-1 [&>button]:w-full">{footer}</div>}
+          <Button big variant="light" className={footer ? 'w-28 shrink-0' : 'w-full'} onClick={onClose}>{footer ? t('cancel') : t('close')}</Button>
+        </div>
       </div>
     </div>
   )

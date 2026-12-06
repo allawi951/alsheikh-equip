@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useI18n } from '../lib/i18n'
-import { must, useLoad } from '../lib/data'
+import { loadEstablishments, must, useLoad } from '../lib/data'
 import { addDays, monthRange, qtyFmt, startOfDay, ymd } from '../lib/format'
 import type { Booking, Equipment, Item } from '../lib/types'
 import { Button, Card, Empty, Loading, Money, Stat } from '../components/ui'
@@ -17,17 +17,26 @@ export default function Home() {
   const { data, loading, reload } = useLoad(async () => {
     const m = monthRange()
     const today = startOfDay(new Date())
-    const [txs, bookings, eqs, items, owed] = await Promise.all([
-      supabase.from('transactions').select('kind, amount, tx_date').gte('tx_date', m.from).lte('tx_date', m.to).neq('kind', 'transfer'),
+    const [txs, bookings, eqs, items, owed, ests] = await Promise.all([
+      supabase.from('transactions').select('kind, amount, tx_date, establishment_id').gte('tx_date', m.from).lte('tx_date', m.to).neq('kind', 'transfer'),
       supabase.from('bookings').select(BOOKING_SELECT).neq('status', 'cancelled')
         .lt('start_at', addDays(today, 1).toISOString()).gt('end_at', today.toISOString()).order('start_at'),
       supabase.from('equipment').select('*').eq('active', true),
       supabase.from('inventory_items').select('*, unit:units(*)').eq('active', true),
       supabase.from('customer_balances').select('*'),
+      loadEstablishments(),
     ])
-    const list = must(txs) as { kind: string; amount: number; tx_date: string }[]
+    const all = must(txs) as { kind: string; amount: number; tx_date: string; establishment_id: string }[]
+    const mainId = ests.find((e) => e.is_main)?.id
+    const list = all.filter((x) => x.establishment_id === mainId)
     const sum = (k: string, pred: (d: string) => boolean = () => true) =>
       list.filter((x) => x.kind === k && pred(x.tx_date)).reduce((s, x) => s + Number(x.amount), 0)
+    const others = ests.filter((e) => !e.is_main).map((e) => {
+      const mine = all.filter((x) => x.establishment_id === e.id)
+      const inc = mine.filter((x) => x.kind === 'income').reduce((s, x) => s + Number(x.amount), 0)
+      const exp = mine.filter((x) => x.kind === 'expense').reduce((s, x) => s + Number(x.amount), 0)
+      return { ...e, inc, exp }
+    })
     const td = ymd()
     const now = new Date()
     const bk = must(bookings) as Booking[]
@@ -39,7 +48,7 @@ export default function Home() {
     return {
       incToday: sum('income', (d) => d === td), inc: sum('income'), exp: sum('expense'),
       bookings: bk, eqTotal: eq.length, eqFree: eq.filter((e) => e.status === 'available' && !busy.has(e.id)).length,
-      maint: eq.filter((e) => e.status === 'maintenance'), low, debts,
+      maint: eq.filter((e) => e.status === 'maintenance'), low, debts, others,
     }
   })
 
@@ -59,6 +68,19 @@ export default function Home() {
         <Stat icon="📉" label={t('expenseMonth')} tone="red" value={<Money v={data.exp} />} />
         <Stat icon="💰" label={t('profitMonth')} tone={profit >= 0 ? 'brand' : 'red'} value={<Money v={profit} />} />
       </div>
+
+      {data.others.map((e) => (
+        <Link key={e.id} to={`/finance?est=${e.id}`}>
+          <Card className="mb-4 !bg-violet-50 !border-violet-200">
+            <div className="font-extrabold text-violet-800 mb-2">👴 {e.name} — {t('thisMonth')}</div>
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div><div className="text-xs text-stone-500 font-bold">{t('income')}</div><div className="font-extrabold text-emerald-700"><Money v={e.inc} /></div></div>
+              <div><div className="text-xs text-stone-500 font-bold">{t('expense')}</div><div className="font-extrabold text-rose-700"><Money v={e.exp} /></div></div>
+              <div><div className="text-xs text-stone-500 font-bold">{t('net')}</div><div className={`font-extrabold ${e.inc - e.exp < 0 ? 'text-rose-700' : 'text-violet-800'}`}><Money v={e.inc - e.exp} /></div></div>
+            </div>
+          </Card>
+        </Link>
+      ))}
 
       <Link to="/equipment">
         <Card className="mb-6 flex items-center justify-between">

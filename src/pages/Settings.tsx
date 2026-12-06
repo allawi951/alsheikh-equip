@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react'
 import { supabase, normalizePhone } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
 import { LANGS, locName, useI18n } from '../lib/i18n'
-import { errText, loadAccountsWithBalance, loadStaff, loadUnits, must, useLoad } from '../lib/data'
-import type { Account, Category, Lang, Profile, Unit } from '../lib/types'
+import { errText, loadAccountsWithBalance, loadEstablishments, loadStaff, loadUnits, must, useLoad } from '../lib/data'
+import type { Account, Category, Establishment, Lang, Profile, Unit } from '../lib/types'
 import { Badge, Button, Card, Choice, Field, Input, Loading, Money, NumInput, PageTitle, Sheet, toast } from '../components/ui'
 import { LangSwitch } from '../components/LangSwitch'
 
@@ -19,6 +19,7 @@ export default function Settings() {
         <div className="flex gap-2 items-center"><LangSwitch /><Button variant="light" onClick={() => setPinOpen(profile)}>🔑 {t('changePin')}</Button></div>
       </Card>
       <StaffSection onPin={setPinOpen} />
+      <EstablishmentsSection />
       <AccountsSection />
       <CategoriesSection />
       <UnitsSection />
@@ -50,11 +51,10 @@ function PinSheet({ user, onClose }: { user: Profile | null; onClose: () => void
     toast(t('saved')); onClose()
   }
   return (
-    <Sheet open={!!user} onClose={onClose} title={`🔑 ${t('changePin')} — ${user?.name ?? ''}`}>
+    <Sheet open={!!user} onClose={onClose} title={`🔑 ${t('changePin')} — ${user?.name ?? ''}`} footer={<Button big disabled={pin.length < 4} onClick={save}>✓ {t('save')}</Button>}>
       <Field label={t('newPin')} hint={t('pinHelp')}>
         <NumInput value={pin} onChange={(v) => setPin(v.replace(/\D/g, '').slice(0, 6))} className="!text-3xl text-center tracking-[0.5em]" inputMode="numeric" />
       </Field>
-      <Button big className="w-full" disabled={pin.length < 4} onClick={save}>✓ {t('save')}</Button>
     </Sheet>
   )
 }
@@ -102,7 +102,7 @@ function StaffSection({ onPin }: { onPin: (p: Profile) => void }) {
           ))}
         </div>
       )}
-      <Sheet open={!!form} onClose={() => setForm(null)} title={editing ? editing.name : t('newStaff')}>
+      <Sheet open={!!form} onClose={() => setForm(null)} title={editing ? editing.name : t('newStaff')} footer={<Button big disabled={!editing && f.pin.length < 4} onClick={save}>✓ {t('save')}</Button>}>
         <Field label={t('name')}><Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
         <Field label={t('phone')}><Input type="tel" dir="ltr" className="num" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} placeholder="05xxxxxxxx" /></Field>
         {!editing && (
@@ -122,7 +122,6 @@ function StaffSection({ onPin }: { onPin: (p: Profile) => void }) {
         {editing && editing.id !== me?.id && (
           <label className="flex items-center gap-3 mb-3 font-bold"><input type="checkbox" className="w-6 h-6" checked={f.active} onChange={(e) => setF({ ...f, active: e.target.checked })} />{t('active')}</label>
         )}
-        <Button big className="w-full mb-2" disabled={!editing && f.pin.length < 4} onClick={save}>✓ {t('save')}</Button>
         {editing && <Button variant="light" className="w-full" onClick={() => { setForm(null); onPin(editing) }}>🔑 {t('changePin')}</Button>}
       </Sheet>
     </Section>
@@ -134,17 +133,20 @@ const accIcon = { cash: '💵', card: '💳', bank: '🏦' } as const
 function AccountsSection() {
   const { t } = useI18n()
   const { data, loading, reload } = useLoad(loadAccountsWithBalance)
+  const ests = useLoad(loadEstablishments)
+  const estList = ests.data ?? []
   const [form, setForm] = useState<Account | 'new' | null>(null)
   const editing = form && form !== 'new' ? form : null
-  const [f, setF] = useState({ name: '', type: 'bank' as Account['type'], bank_name: '', iban: '', opening_balance: '', active: true })
+  const [f, setF] = useState({ name: '', type: 'bank' as Account['type'], bank_name: '', iban: '', opening_balance: '', active: true, establishment_id: '' })
   useEffect(() => {
     if (!form) return
-    setF({ name: editing?.name ?? '', type: editing?.type ?? 'bank', bank_name: editing?.bank_name ?? '', iban: editing?.iban ?? '', opening_balance: editing?.opening_balance?.toString() ?? '', active: editing?.active ?? true })
+    const main = estList.find((e) => e.is_main)?.id ?? ''
+    setF({ name: editing?.name ?? '', type: editing?.type ?? 'bank', bank_name: editing?.bank_name ?? '', iban: editing?.iban ?? '', opening_balance: editing?.opening_balance?.toString() ?? '', active: editing?.active ?? true, establishment_id: editing?.establishment_id ?? main })
   }, [form]) // eslint-disable-line react-hooks/exhaustive-deps
   async function save() {
     if (!f.name.trim()) return toast(t('name') + '?', true)
     const row = { name: f.name.trim(), type: f.type, bank_name: f.bank_name || null, iban: f.iban || null, opening_balance: Number(f.opening_balance) || 0, active: f.active }
-    const { error } = editing ? await supabase.from('accounts').update(row).eq('id', editing.id) : await supabase.from('accounts').insert(row)
+    const { error } = editing ? await supabase.from('accounts').update(row).eq('id', editing.id) : await supabase.from('accounts').insert({ ...row, establishment_id: f.establishment_id })
     if (error) return toast(errText(error, t), true)
     toast(t('saved')); reload(); setForm(null)
   }
@@ -156,16 +158,25 @@ function AccountsSection() {
   }
   return (
     <Section title={`🏦 ${t('accounts')}`} onAdd={() => setForm('new')}>
-      {loading ? <Loading /> : (
-        <div className="space-y-2">
-          {(data ?? []).map((a) => (
-            <Card key={a.id} onClick={() => setForm(a)} className={`!p-3 flex justify-between ${!a.active ? 'opacity-50' : ''}`}>
-              <span className="font-bold">{accIcon[a.type]} {a.name}</span><Money v={a.balance} className="font-extrabold" />
-            </Card>
-          ))}
+      {loading ? <Loading /> : estList.map((e) => (
+        <div key={e.id} className="mb-3">
+          <div className={`font-extrabold mb-1 ${e.is_main ? 'text-brand-700' : 'text-violet-700'}`}>{e.is_main ? '🏢' : '👴'} {e.name}</div>
+          <div className="space-y-2">
+            {(data ?? []).filter((a) => a.establishment_id === e.id).map((a) => (
+              <Card key={a.id} onClick={() => setForm(a)} className={`!p-3 flex justify-between ${!a.active ? 'opacity-50' : ''}`}>
+                <span className="font-bold">{accIcon[a.type]} {a.name}</span><Money v={a.balance} className="font-extrabold" />
+              </Card>
+            ))}
+          </div>
         </div>
-      )}
-      <Sheet open={!!form} onClose={() => setForm(null)} title={editing ? editing.name : t('newAccount')}>
+      ))}
+      <Sheet open={!!form} onClose={() => setForm(null)} title={editing ? editing.name : t('newAccount')} footer={<Button big onClick={save}>✓ {t('save')}</Button>}>
+        {!editing && estList.length > 1 && (
+          <Field label={t('forEst')}>
+            <Choice value={f.establishment_id} cols={estList.length} onChange={(v) => setF({ ...f, establishment_id: v })}
+              options={estList.map((e) => ({ v: e.id, label: `${e.is_main ? '🏢' : '👴'} ${e.is_main ? t('myEst') : e.name}` }))} />
+          </Field>
+        )}
         <Field label={t('accountType')}>
           <Choice value={f.type} onChange={(v) => setF({ ...f, type: v })} options={[{ v: 'cash', label: `💵 ${t('cash')}` }, { v: 'card', label: `💳 ${t('card')}` }, { v: 'bank', label: `🏦 ${t('bank')}` }]} />
         </Field>
@@ -178,7 +189,6 @@ function AccountsSection() {
         )}
         <Field label={t('openingBalance')}><NumInput value={f.opening_balance} onChange={(v) => setF({ ...f, opening_balance: v })} placeholder="0" /></Field>
         {editing && <label className="flex items-center gap-3 mb-3 font-bold"><input type="checkbox" className="w-6 h-6" checked={f.active} onChange={(e) => setF({ ...f, active: e.target.checked })} />{t('active')}</label>}
-        <Button big className="w-full" onClick={save}>✓ {t('save')}</Button>
         {editing && <button onClick={remove} className="mt-4 text-sm text-stone-400 underline">{t('delete')}</button>}
       </Sheet>
     </Section>
@@ -213,7 +223,7 @@ function CategoriesSection() {
           </button>
         ))}
       </div>
-      <Sheet open={!!form} onClose={() => setForm(null)} title={editing ? locName(editing, lang) : t('add')}>
+      <Sheet open={!!form} onClose={() => setForm(null)} title={editing ? locName(editing, lang) : t('add')} footer={<Button big onClick={save}>✓ {t('save')}</Button>}>
         <Field label={t('category')}>
           <Choice value={f.kind} cols={2} onChange={(k) => setF({ ...f, kind: k })} options={[{ v: 'income', label: `➕ ${t('income')}` }, { v: 'expense', label: `➖ ${t('expense')}` }]} />
         </Field>
@@ -224,7 +234,6 @@ function CategoriesSection() {
         <Field label={t('nameUr')}><Input value={f.name_ur} onChange={(e) => setF({ ...f, name_ur: e.target.value })} /></Field>
         <Field label={t('nameEn')}><Input dir="ltr" value={f.name_en} onChange={(e) => setF({ ...f, name_en: e.target.value })} /></Field>
         {editing && <label className="flex items-center gap-3 mb-3 font-bold"><input type="checkbox" className="w-6 h-6" checked={f.active} onChange={(e) => setF({ ...f, active: e.target.checked })} />{t('active')}</label>}
-        <Button big className="w-full" onClick={save}>✓ {t('save')}</Button>
       </Sheet>
     </Section>
   )
@@ -255,14 +264,45 @@ function UnitsSection() {
       <div className="flex flex-wrap gap-2">
         {(data ?? []).map((u) => <button key={u.id} onClick={() => setForm(u)} className="rounded-full px-3 py-1.5 font-bold bg-white border">{locName(u, lang)}</button>)}
       </div>
-      <Sheet open={!!form} onClose={() => setForm(null)} title={editing ? locName(editing, lang) : t('add')}>
+      <Sheet open={!!form} onClose={() => setForm(null)} title={editing ? locName(editing, lang) : t('add')} footer={<Button big onClick={save}>✓ {t('save')}</Button>}>
         <Field label={t('nameAr')}><Input value={f.name_ar} onChange={(e) => setF({ ...f, name_ar: e.target.value })} placeholder="رد" /></Field>
         <Field label={t('nameUr')}><Input value={f.name_ur} onChange={(e) => setF({ ...f, name_ur: e.target.value })} /></Field>
         <Field label={t('nameEn')}><Input dir="ltr" value={f.name_en} onChange={(e) => setF({ ...f, name_en: e.target.value })} /></Field>
-        <Button big className="w-full" onClick={save}>✓ {t('save')}</Button>
         {editing && <button onClick={remove} className="mt-4 text-sm text-stone-400 underline">{t('delete')}</button>}
       </Sheet>
     </Section>
   )
 }
 
+
+function EstablishmentsSection() {
+  const { t } = useI18n()
+  const { data, reload } = useLoad(loadEstablishments)
+  const [form, setForm] = useState<Establishment | 'new' | null>(null)
+  const editing = form && form !== 'new' ? form : null
+  const [name, setName] = useState('')
+  useEffect(() => { if (form) setName(editing?.name ?? '') }, [form]) // eslint-disable-line react-hooks/exhaustive-deps
+  async function save() {
+    if (!name.trim()) return toast(t('name') + '?', true)
+    const { error } = editing
+      ? await supabase.from('establishments').update({ name: name.trim() }).eq('id', editing.id)
+      : await supabase.from('establishments').insert({ name: name.trim(), sort: 50 })
+    if (error) return toast(errText(error, t), true)
+    toast(t('saved')); reload(); setForm(null)
+  }
+  return (
+    <Section title={`🏢 ${t('establishments')}`} onAdd={() => setForm('new')}>
+      <div className="space-y-2">
+        {(data ?? []).map((e) => (
+          <Card key={e.id} onClick={() => setForm(e)} className="!p-3 flex justify-between items-center">
+            <span className="font-bold">{e.is_main ? '🏢' : '👴'} {e.name}</span>
+            <span className="text-stone-400">✏️</span>
+          </Card>
+        ))}
+      </div>
+      <Sheet open={!!form} onClose={() => setForm(null)} title={editing ? editing.name : t('establishment')} footer={<Button big onClick={save}>✓ {t('save')}</Button>}>
+        <Field label={t('name')}><Input autoFocus value={name} onChange={(e) => setName(e.target.value)} /></Field>
+      </Sheet>
+    </Section>
+  )
+}

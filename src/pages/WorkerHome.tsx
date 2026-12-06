@@ -45,7 +45,7 @@ export default function WorkerHome() {
 
   return (
     <div className="min-h-dvh pb-10">
-      <header className="bg-brand-600 text-white px-4 py-3 flex items-center justify-between sticky top-0 z-30">
+      <header className="bg-brand-600 text-white px-4 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top))] flex items-center justify-between sticky top-0 z-30">
         <div className="font-extrabold text-lg">👷 {profile?.name}</div>
         <div className="flex items-center gap-2">
           <LangSwitch dark />
@@ -96,11 +96,10 @@ export default function WorkerHome() {
         {recent.loading ? <Loading /> : <TxList items={recent.data ?? []} />}
       </main>
 
-      <Sheet open={!!meter} onClose={() => setMeter(null)} title={meter?.action === 'start' ? t('startWork') : t('finishWork')}>
+      <Sheet open={!!meter} onClose={() => setMeter(null)} title={meter?.action === 'start' ? t('startWork') : t('finishWork')} footer={<Button big variant={meter?.action === 'start' ? 'green' : 'red'} onClick={doMeter}>✓ {t('save')}</Button>}>
         <Field label={`${t('meterNow')} (${t('optional')})`}>
           <NumInput autoFocus value={meterVal} onChange={setMeterVal} className="!text-3xl text-center font-extrabold" placeholder="0" />
         </Field>
-        <Button big variant={meter?.action === 'start' ? 'green' : 'red'} className="w-full" onClick={doMeter}>✓ {t('save')}</Button>
       </Sheet>
       <TxSheet preset={tx} onClose={() => setTx(null)} onSaved={reload} />
       <StockSheet open={!!stock} type={stock ?? 'out'} onClose={() => setStock(null)} onSaved={reload} />

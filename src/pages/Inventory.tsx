@@ -137,7 +137,7 @@ function ItemForm({ value, onClose, onSaved, onAdjust }: { value: Item | 'new' |
   }
 
   return (
-    <Sheet open={!!value} onClose={onClose} title={editing ? editing.name : t('newItem')}>
+    <Sheet open={!!value} onClose={onClose} title={editing ? editing.name : t('newItem')} footer={<Button big onClick={save}>✓ {t('save')}</Button>}>
       <Field label={t('itemName')}><Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="رمل / ديزل / فلتر زيت" /></Field>
       <Field label={t('unit')}>
         <Select value={f.unit_id} onChange={(e) => setF({ ...f, unit_id: e.target.value })}>
@@ -156,7 +156,6 @@ function ItemForm({ value, onClose, onSaved, onAdjust }: { value: Item | 'new' |
           <Button variant="light" className="w-full mb-3" onClick={() => onAdjust(editing.id)}>🧮 {t('adjust')}</Button>
         </>
       )}
-      <Button big className="w-full" onClick={save}>✓ {t('save')}</Button>
       {editing && <button onClick={remove} className="mt-4 text-sm text-stone-400 underline">{t('delete')}</button>}
     </Sheet>
   )
