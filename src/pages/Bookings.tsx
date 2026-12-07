@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { useI18n } from '../lib/i18n'
-import { errText, loadCategories, loadCustomers, loadEquipment, loadStaff, loadMainAccounts, must, useLoad } from '../lib/data'
+import { BOOKING_SELECT, ensureCustomer, errText, loadBookingPaid, loadCategories, loadCustomers, loadEquipment, loadStaff, loadMainAccounts, must, useLoad } from '../lib/data'
+import { customerMessage, waLink, workerMessage } from '../lib/whatsapp'
 import { addDays, fmtDate, fmtDateTime, fmtDay, fmtTime, localDT, startOfDay, ymd } from '../lib/format'
 import type { Account, Booking, BookingStatus, Customer, Equipment, PricingType, Profile } from '../lib/types'
 import { Badge, Button, Card, Choice, Empty, Field, Input, Loading, Money, NumInput, PageTitle, Select, Sheet, TextArea, toast } from '../components/ui'
 import { TxSheet, type TxPreset } from '../components/TxForm'
 
-export const BOOKING_SELECT = '*, equipment:equipment(name), customer:customers(name, phone), worker:profiles!bookings_worker_id_fkey(name)'
+export { BOOKING_SELECT }
 
 export const statusTone: Record<BookingStatus, 'blue' | 'amber' | 'green' | 'stone'> = {
   booked: 'blue', in_progress: 'amber', done: 'green', cancelled: 'stone',
@@ -93,14 +94,15 @@ export default function Bookings() {
 function hoursBetween(a: string, b: string) { return Math.max(0, (new Date(b).getTime() - new Date(a).getTime()) / 36e5) }
 
 export function BookingForm({ value, defaultDay, onClose, onSaved }: { value: Booking | 'new' | null; defaultDay?: Date; onClose: () => void; onSaved: () => void }) {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
   const [eqs, setEqs] = useState<Equipment[]>([])
   const [custs, setCusts] = useState<Customer[]>([])
   const [workers, setWorkers] = useState<Profile[]>([])
   const [accs, setAccs] = useState<Account[]>([])
   const [eq, setEq] = useState('')
-  const [cust, setCust] = useState('')
-  const [newCust, setNewCust] = useState<{ name: string; phone: string } | null>(null)
+  const [custName, setCustName] = useState('')
+  const [custPhone, setCustPhone] = useState('')
+  const [sent, setSent] = useState<{ b: Booking; paid: number } | null>(null)
   const [start, setStart] = useState('')
   const [end, setEnd] = useState('')
   const [ptype, setPtype] = useState<PricingType>('hour')
@@ -125,9 +127,9 @@ export function BookingForm({ value, defaultDay, onClose, onSaved }: { value: Bo
         setRate((cur) => cur || String(first?.rate_hour ?? first?.rate_day ?? first?.rate_trip ?? ''))
       }
     })
-    setNewCust(null); setDeposit('')
+    setDeposit(''); setSent(null)
     if (editing) {
-      setEq(editing.equipment_id); setCust(editing.customer_id ?? ''); setWorker(editing.worker_id ?? '')
+      setEq(editing.equipment_id); setCustName(editing.customer?.name ?? ''); setCustPhone(editing.customer?.phone ?? ''); setWorker(editing.worker_id ?? '')
       setStart(localDT(new Date(editing.start_at))); setEnd(localDT(new Date(editing.end_at)))
       setPtype(editing.pricing_type); setQty(String(editing.qty)); setRate(String(editing.rate))
       setLocation(editing.location ?? ''); setNotes(editing.notes ?? '')
@@ -135,7 +137,7 @@ export function BookingForm({ value, defaultDay, onClose, onSaved }: { value: Bo
       const d = new Date(defaultDay ?? new Date())
       const s = new Date(d); s.setHours(7, 0, 0, 0)
       const e2 = new Date(d); e2.setHours(17, 0, 0, 0)
-      setStart(localDT(s)); setEnd(localDT(e2)); setCust(''); setWorker(''); setLocation(''); setNotes(''); setQty('10'); setEq(''); setRate('')
+      setStart(localDT(s)); setEnd(localDT(e2)); setCustName(''); setCustPhone(''); setWorker(''); setLocation(''); setNotes(''); setQty('10'); setEq(''); setRate('')
     }
   }, [value]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -158,11 +160,7 @@ export function BookingForm({ value, defaultDay, onClose, onSaved }: { value: Bo
     if (new Date(end) <= new Date(start)) return toast(t('endBeforeStart'), true)
     setBusy(true)
     try {
-      let customer_id = cust || null
-      if (newCust?.name) {
-        const c = must(await supabase.from('customers').insert({ name: newCust.name, phone: newCust.phone || null }).select('id').single()) as { id: string }
-        customer_id = c.id
-      }
+      const customer_id = await ensureCustomer(custName, custPhone, custs)
       const row = {
         equipment_id: eq, customer_id, worker_id: worker || null,
         start_at: new Date(start).toISOString(), end_at: new Date(end).toISOString(),
@@ -183,7 +181,8 @@ export function BookingForm({ value, defaultDay, onClose, onSaved }: { value: Bo
       }
       toast(t('saved'))
       onSaved()
-      onClose()
+      const full = must(await supabase.from('bookings').select(BOOKING_SELECT).eq('id', saved.id).single()) as Booking
+      setSent({ b: full, paid: editing ? await loadBookingPaid(full) : dep > 0 && depAcc ? dep : 0 })
     } catch (e) {
       toast(errText(e, t), true)
     } finally {
@@ -195,7 +194,8 @@ export function BookingForm({ value, defaultDay, onClose, onSaved }: { value: Bo
   const qtyUnit = ptype === 'hour' ? t('hours') : ptype === 'day' ? t('days') : t('trips')
 
   return (
-    <Sheet open={!!value} onClose={onClose} title={editing ? t('edit') : t('newBooking')} footer={<Button big disabled={busy} onClick={save}>{busy ? '…' : `✓ ${t('save')}`}</Button>}>
+    <>
+    <Sheet open={!!value && !sent} onClose={onClose} title={editing ? t('edit') : t('newBooking')} footer={<Button big disabled={busy} onClick={save}>{busy ? '…' : `✓ ${t('save')}`}</Button>}>
       <Field label={t('equipment')}>
         <Select value={eq} onChange={(e) => {
           setEq(e.target.value)
@@ -206,23 +206,19 @@ export function BookingForm({ value, defaultDay, onClose, onSaved }: { value: Bo
         </Select>
       </Field>
 
-      <Field label={t('customer')}>
-        {newCust ? (
-          <div className="grid grid-cols-2 gap-2">
-            <Input placeholder={t('name')} value={newCust.name} onChange={(e) => setNewCust({ ...newCust, name: e.target.value })} />
-            <Input placeholder={t('phone')} type="tel" dir="ltr" value={newCust.phone} onChange={(e) => setNewCust({ ...newCust, phone: e.target.value })} />
-            <button type="button" className="col-span-2 text-sm underline text-stone-500" onClick={() => setNewCust(null)}>{t('cancel')}</button>
-          </div>
-        ) : (
-          <div className="flex gap-2">
-            <Select value={cust} onChange={(e) => setCust(e.target.value)}>
-              <option value="">{t('noCustomer')}</option>
-              {custs.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </Select>
-            <Button type="button" variant="light" onClick={() => setNewCust({ name: '', phone: '' })}>➕</Button>
-          </div>
-        )}
-      </Field>
+      <div className="grid grid-cols-2 gap-2">
+        <Field label={`👤 ${t('customerName')}`}>
+          <Input list="cust-list" value={custName} autoComplete="off" onChange={(e) => {
+            const v = e.target.value
+            setCustName(v)
+            const c = custs.find((x) => x.name === v)
+            if (c?.phone) setCustPhone(c.phone)
+          }} />
+          <datalist id="cust-list">{custs.map((c) => <option key={c.id} value={c.name}>{c.phone ?? ''}</option>)}</datalist>
+        </Field>
+        <Field label={`📞 ${t('customerPhone')}`}><Input type="tel" dir="ltr" inputMode="tel" placeholder="05xxxxxxxx" value={custPhone} onChange={(e) => setCustPhone(e.target.value)} /></Field>
+      </div>
+      <p className="text-xs text-stone-500 -mt-2 mb-3">✓ {t('customerAuto')}</p>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-2">
         <Field label={t('start')}><Input type="datetime-local" value={start} onChange={(e) => { setStart(e.target.value); autoQty(ptype, e.target.value, end) }} /></Field>
@@ -264,6 +260,38 @@ export function BookingForm({ value, defaultDay, onClose, onSaved }: { value: Bo
       <Field label={`${t('notes')} (${t('optional')})`}><TextArea value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
 
     </Sheet>
+    <Sheet open={!!sent} onClose={() => { setSent(null); onClose() }} title={`✅ ${t('bookingSaved')}`}
+      footer={<Button big onClick={() => { setSent(null); onClose() }}>✓ {t('finishBtn')}</Button>}>
+      {sent && <>
+        <div className="text-center mb-5">
+          <div className="text-6xl mb-2">✅</div>
+          <div className="text-xl font-extrabold">🚜 {sent.b.equipment?.name}</div>
+          <div className="text-stone-600">{fmtDateTime(sent.b.start_at, lang)}</div>
+          <div className="text-2xl font-extrabold text-brand-700 mt-1"><Money v={sent.b.total} /></div>
+        </div>
+        <BookingWhatsApp b={sent.b} paid={sent.paid} />
+      </>}
+    </Sheet>
+    </>
+  )
+}
+
+/** Two big WhatsApp buttons: job details to the worker (Urdu) and a confirmation to the customer (Arabic). */
+export function BookingWhatsApp({ b, paid }: { b: Booking; paid: number }) {
+  const { t } = useI18n()
+  const cls = 'flex items-center justify-center gap-3 rounded-2xl py-4 px-3 text-lg font-extrabold text-white shadow-sm active:opacity-80'
+  return (
+    <div>
+      <div className="font-bold text-stone-500 mb-2">💬 {t('sendWhats')}</div>
+      <div className="grid gap-3">
+        <a className={`${cls} bg-green-600`} href={waLink(b.worker?.phone, workerMessage(b))} target="_blank" rel="noreferrer">
+          <span className="text-3xl">👷</span><span>{t('sendWorker')}{b.worker?.name ? ` — ${b.worker.name}` : ''}</span>
+        </a>
+        <a className={`${cls} bg-emerald-700`} href={waLink(b.customer?.phone, customerMessage(b, paid))} target="_blank" rel="noreferrer">
+          <span className="text-3xl">👤</span><span>{t('sendCustomer')}{b.customer?.name ? ` — ${b.customer.name}` : ''}</span>
+        </a>
+      </div>
+    </div>
   )
 }
 
@@ -275,8 +303,7 @@ export function BookingDetail({ b, onClose, onChanged, onEdit }: { b: Booking | 
 
   useEffect(() => {
     if (!b) return
-    supabase.from('transactions').select('amount').eq('booking_id', b.id).eq('kind', 'income')
-      .then(({ data }) => setPaid((data ?? []).reduce((s, r) => s + Number(r.amount), 0)))
+    loadBookingPaid(b).then(setPaid).catch(() => setPaid(0))
     loadCategories().then((c) => setRentCat(c.find((x) => x.name_en === 'Equipment rent')?.id ?? null))
   }, [b, tx])
 
@@ -331,6 +358,7 @@ export function BookingDetail({ b, onClose, onChanged, onEdit }: { b: Booking | 
           {b.status !== 'cancelled' && b.status !== 'done' && <Button variant="light" onClick={() => setStatus('cancelled')}>🚫 {t('cancelBooking')}</Button>}
           {b.status === 'cancelled' && <Button variant="red" onClick={remove}>🗑️ {t('delete')}</Button>}
         </div>
+        {b.status !== 'cancelled' && <div className="mt-5"><BookingWhatsApp b={b} paid={paid} /></div>}
       </Sheet>
       <TxSheet preset={tx} onClose={() => setTx(null)} onSaved={onChanged} />
     </>

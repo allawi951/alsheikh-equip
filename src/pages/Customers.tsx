@@ -7,6 +7,7 @@ import { Button, Card, Choice, Empty, Field, Input, Loading, Money, PageTitle, S
 import { TxList, TX_SELECT } from '../components/TxList'
 import { TxSheet, type TxPreset } from '../components/TxForm'
 import { BOOKING_SELECT, BookingCard } from './Bookings'
+import { waLink } from '../lib/whatsapp'
 
 interface Row extends Customer { billed: number; paid: number }
 
@@ -95,7 +96,7 @@ function CustomerSheet({ c, onClose, onEdit, onChanged }: { c: Row | null; onClo
       <Sheet open={!!c && !tx} onClose={onClose} title={`👤 ${c.name}`}>
         <div className="flex gap-2 mb-4">
           {c.phone && <a href={`tel:${c.phone}`} className="flex-1"><Button variant="light" className="w-full">📞 {t('call')}</Button></a>}
-          {c.phone && <a href={`https://wa.me/966${c.phone.replace(/\D/g, '').replace(/^0/, '').replace(/^966/, '')}`} target="_blank" rel="noreferrer" className="flex-1"><Button variant="light" className="w-full">💬 {t('whatsapp')}</Button></a>}
+          {c.phone && <a href={waLink(c.phone)} target="_blank" rel="noreferrer" className="flex-1"><Button variant="light" className="w-full">💬 {t('whatsapp')}</Button></a>}
           <Button variant="light" onClick={() => onEdit(c)}>✏️</Button>
         </div>
         <div className="grid grid-cols-3 gap-2 mb-4 text-center">

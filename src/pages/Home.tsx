@@ -2,17 +2,18 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useI18n } from '../lib/i18n'
-import { loadEstablishments, must, useLoad } from '../lib/data'
-import { addDays, monthRange, qtyFmt, startOfDay, ymd } from '../lib/format'
+import { BOOKING_SELECT, loadEstablishments, loadOpenBookings, must, useLoad } from '../lib/data'
+import { addDays, fmtDate, monthRange, qtyFmt, startOfDay, ymd } from '../lib/format'
 import type { Booking, Equipment, Item } from '../lib/types'
 import { Button, Card, Empty, Loading, Money, Stat } from '../components/ui'
 import { TxSheet, type TxPreset } from '../components/TxForm'
-import { BOOKING_SELECT, BookingCard, BookingDetail } from './Bookings'
+import { BookingCard, BookingDetail } from './Bookings'
 
 export default function Home() {
   const { t, lang } = useI18n()
   const [tx, setTx] = useState<TxPreset | null>(null)
   const [detail, setDetail] = useState<Booking | null>(null)
+  const [allOpen, setAllOpen] = useState(false)
 
   const { data, loading, reload } = useLoad(async () => {
     const m = monthRange()
@@ -23,7 +24,7 @@ export default function Home() {
         .lt('start_at', addDays(today, 1).toISOString()).gt('end_at', today.toISOString()).order('start_at'),
       supabase.from('equipment').select('*').eq('active', true),
       supabase.from('inventory_items').select('*, unit:units(*)').eq('active', true),
-      supabase.from('customer_balances').select('*'),
+      loadOpenBookings(),
       loadEstablishments(),
     ])
     const all = must(txs) as { kind: string; amount: number; tx_date: string; establishment_id: string }[]
@@ -43,17 +44,18 @@ export default function Home() {
     const eq = must(eqs) as Equipment[]
     const busy = new Set(bk.filter((b) => b.status === 'in_progress' || (new Date(b.start_at) <= now && new Date(b.end_at) > now && b.status === 'booked')).map((b) => b.equipment_id))
     const low = (must(items) as Item[]).filter((i) => Number(i.qty) <= Number(i.min_qty) && Number(i.min_qty) > 0)
-    const debts = (must(owed) as { id: string; name: string; billed: number; paid: number }[])
-      .map((c) => ({ ...c, due: Number(c.billed) - Number(c.paid) })).filter((c) => c.due > 0).sort((a, b) => b.due - a.due)
+    const open = owed
     return {
       incToday: sum('income', (d) => d === td), inc: sum('income'), exp: sum('expense'),
       bookings: bk, eqTotal: eq.length, eqFree: eq.filter((e) => e.status === 'available' && !busy.has(e.id)).length,
-      maint: eq.filter((e) => e.status === 'maintenance'), low, debts, others,
+      maint: eq.filter((e) => e.status === 'maintenance'), low, open, others,
     }
   })
 
   if (loading || !data) return <Loading />
   const profit = data.inc - data.exp
+  const openTotal = data.open.reduce((s, x) => s + x.remaining, 0)
+  const openShown = allOpen ? data.open : data.open.slice(0, 8)
 
   return (
     <div>
@@ -68,6 +70,34 @@ export default function Home() {
         <Stat icon="📉" label={t('expenseMonth')} tone="red" value={<Money v={data.exp} />} />
         <Stat icon="💰" label={t('profitMonth')} tone={profit >= 0 ? 'brand' : 'red'} value={<Money v={profit} />} />
       </div>
+
+      {data.open.length > 0 && (
+        <section className="mb-6">
+          <div className="flex justify-between items-center mb-2 gap-2">
+            <h2 className="text-xl font-extrabold">💰 {t('pendingAmounts')}</h2>
+            <span className="text-xl font-extrabold text-rose-700 whitespace-nowrap"><Money v={openTotal} /></span>
+          </div>
+          <div className="space-y-2">
+            {openShown.map(({ b, remaining }) => (
+              <Card key={b.id} onClick={() => setDetail(b)} className="!p-3 border-s-8 border-s-rose-500 flex justify-between items-center gap-3">
+                <div className="min-w-0">
+                  <div className="font-extrabold text-lg truncate">👤 {b.customer?.name ?? '—'}</div>
+                  <div className="text-stone-500 text-sm truncate">🚜 {b.equipment?.name} · {fmtDate(b.start_at, lang)}</div>
+                </div>
+                <div className="text-end shrink-0">
+                  <div className="text-xs text-stone-500 font-bold">{t('remaining')}</div>
+                  <div className="text-xl font-extrabold text-rose-700"><Money v={remaining} /></div>
+                </div>
+              </Card>
+            ))}
+          </div>
+          {data.open.length > 8 && (
+            <button onClick={() => setAllOpen(!allOpen)} className="w-full mt-2 py-2 font-bold text-brand-700">
+              {allOpen ? t('showLess') : `${t('showAll')} (${data.open.length})`}
+            </button>
+          )}
+        </section>
+      )}
 
       {data.others.map((e) => (
         <Link key={e.id} to={`/finance?est=${e.id}`}>
@@ -89,7 +119,7 @@ export default function Home() {
         </Card>
       </Link>
 
-      {(data.low.length > 0 || data.debts.length > 0 || data.maint.length > 0) && (
+      {(data.low.length > 0 || data.maint.length > 0) && (
         <section className="mb-6">
           <h2 className="text-xl font-extrabold mb-2">⚠️ {t('alerts')}</h2>
           <div className="space-y-2">
@@ -100,11 +130,6 @@ export default function Home() {
             ))}
             {data.maint.map((e) => (
               <Link key={e.id} to={`/equipment/${e.id}`}><Card className="!py-3 bg-sky-50 border-sky-200 mb-2">🔧 {e.name} — {t('maintenance')}</Card></Link>
-            ))}
-            {data.debts.slice(0, 5).map((c) => (
-              <Link key={c.id} to="/customers"><Card className="!py-3 bg-rose-50 border-rose-200 mb-2 flex justify-between">
-                <span>👤 {c.name}</span><span className="font-bold text-rose-700">{t('owed')}: <Money v={c.due} /></span>
-              </Card></Link>
             ))}
           </div>
         </section>

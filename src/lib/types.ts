@@ -15,7 +15,7 @@ export interface Booking {
   start_at: string; end_at: string; pricing_type: PricingType; qty: number; rate: number; total: number
   status: BookingStatus; location: string | null; notes: string | null
   started_at: string | null; finished_at: string | null; meter_start: number | null; meter_end: number | null
-  equipment?: { name: string } | null; customer?: { name: string; phone: string | null } | null; worker?: { name: string } | null
+  equipment?: { name: string } | null; customer?: { name: string; phone: string | null } | null; worker?: { name: string; phone?: string | null } | null
 }
 export interface Tx {
   id: string; kind: 'income' | 'expense' | 'transfer'; amount: number; tx_date: string

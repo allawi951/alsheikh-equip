@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { supabase } from './supabase'
-import type { Account, Category, Customer, Equipment, Establishment, Profile, Unit } from './types'
+import type { Account, Booking, Category, Customer, Equipment, Establishment, Profile, Unit } from './types'
 
 /** Tiny data hook: runs `fn`, re-runs when deps change, exposes reload(). */
 export function useLoad<T>(fn: () => PromiseLike<T>, deps: unknown[] = []) {
@@ -63,4 +63,80 @@ export const loadMainAccounts = async () => {
   const [a, e] = await Promise.all([loadStaffAccounts(), loadEstablishments()])
   const main = e.find((x) => x.is_main)?.id
   return a.filter((x) => x.establishment_id === main)
+}
+
+export const BOOKING_SELECT = '*, equipment:equipment(name), customer:customers(name, phone), worker:profiles!bookings_worker_id_fkey(name, phone)'
+
+type Pay = { amount: number; booking_id: string | null; customer_id: string | null }
+
+/**
+ * Paid amount per booking. Payments linked to a booking count for it; payments a customer made
+ * without a booking (and any overpayment on a booking) go to that customer's oldest unpaid bookings first,
+ * so the sum matches the customer's balance.
+ */
+export function allocatePayments(bookings: Booking[], pays: Pay[]) {
+  const paid = new Map<string, number>()
+  const pool = new Map<string, number>()
+  const byId = new Map(bookings.map((b) => [b.id, b]))
+  for (const p of pays) {
+    const b = p.booking_id ? byId.get(p.booking_id) : undefined
+    if (b) paid.set(b.id, (paid.get(b.id) ?? 0) + Number(p.amount))
+    else if (p.customer_id && !p.booking_id) pool.set(p.customer_id, (pool.get(p.customer_id) ?? 0) + Number(p.amount))
+  }
+  for (const b of bookings) {
+    const over = (paid.get(b.id) ?? 0) - Number(b.total)
+    if (over > 0 && b.customer_id) { paid.set(b.id, Number(b.total)); pool.set(b.customer_id, (pool.get(b.customer_id) ?? 0) + over) }
+  }
+  for (const b of [...bookings].sort((x, y) => x.start_at.localeCompare(y.start_at))) {
+    const extra = b.customer_id ? pool.get(b.customer_id) ?? 0 : 0
+    if (extra <= 0) continue
+    const take = Math.min(extra, Math.max(0, Number(b.total) - (paid.get(b.id) ?? 0)))
+    if (take > 0) { paid.set(b.id, (paid.get(b.id) ?? 0) + take); pool.set(b.customer_id!, extra - take) }
+  }
+  return paid
+}
+
+export interface OpenBooking { b: Booking; paid: number; remaining: number }
+
+/** Bookings that still have money owed on them, oldest first. */
+export async function loadOpenBookings(): Promise<OpenBooking[]> {
+  const [bk, tx] = await Promise.all([
+    supabase.from('bookings').select(BOOKING_SELECT).neq('status', 'cancelled').gt('total', 0).order('start_at'),
+    supabase.from('transactions').select('amount, booking_id, customer_id').eq('kind', 'income').or('customer_id.not.is.null,booking_id.not.is.null'),
+  ])
+  const bookings = must(bk) as Booking[]
+  const paid = allocatePayments(bookings, must(tx) as Pay[])
+  return bookings
+    .map((b) => { const p = paid.get(b.id) ?? 0; return { b, paid: p, remaining: Math.round((Number(b.total) - p) * 100) / 100 } })
+    .filter((x) => x.remaining > 0.009)
+}
+
+/** Paid amount for one booking, using the same allocation as loadOpenBookings. */
+export async function loadBookingPaid(b: Booking) {
+  if (!b.customer_id) {
+    const r = must(await supabase.from('transactions').select('amount').eq('booking_id', b.id).eq('kind', 'income')) as { amount: number }[]
+    return r.reduce((s, x) => s + Number(x.amount), 0)
+  }
+  const [bk, tx] = await Promise.all([
+    supabase.from('bookings').select('id, customer_id, total, start_at').eq('customer_id', b.customer_id).neq('status', 'cancelled'),
+    supabase.from('transactions').select('amount, booking_id, customer_id').eq('kind', 'income').or(`customer_id.eq.${b.customer_id},booking_id.eq.${b.id}`),
+  ])
+  const list = must(bk) as Booking[]
+  if (!list.some((x) => x.id === b.id)) list.push(b)
+  return allocatePayments(list, must(tx) as Pay[]).get(b.id) ?? 0
+}
+
+/** Find a customer by phone (last 9 digits) or exact name; create one if none matches. */
+export async function ensureCustomer(name: string, phone: string, list: Customer[]) {
+  const n = name.trim()
+  const ph = phone.trim()
+  if (!n && !ph) return null
+  const key = (s: string | null | undefined) => (s ?? '').replace(/\D/g, '').slice(-9)
+  const hit = (ph && list.find((c) => key(c.phone) && key(c.phone) === key(ph))) || (n && list.find((c) => c.name.trim() === n))
+  if (hit) {
+    if (ph && !hit.phone) await supabase.from('customers').update({ phone: ph }).eq('id', hit.id)
+    return hit.id
+  }
+  const c = must(await supabase.from('customers').insert({ name: n || ph, phone: ph || null }).select('id').single()) as { id: string }
+  return c.id
 }
