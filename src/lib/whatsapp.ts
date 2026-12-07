@@ -1,4 +1,4 @@
-import type { Booking } from './types'
+import type { Account, Booking } from './types'
 import { fmtDateTime, money } from './format'
 
 const ORG = 'مؤسسة أحمد إبراهيم الشيخ علي'
@@ -55,7 +55,7 @@ export function workerMessage(b: Booking) {
 }
 
 /** Booking confirmation for the customer, in Arabic. */
-export function customerMessage(b: Booking, paid: number) {
+export function customerMessage(b: Booking, paid: number, ibans: Account[] = []) {
   const total = Number(b.total)
   const rest = Math.max(0, total - paid)
   return lines([
@@ -71,8 +71,16 @@ export function customerMessage(b: Booking, paid: number) {
     paid > 0 && `✔️ المدفوع: ${money(paid)} ر.س`,
     paid > 0 && `⏳ المتبقي: ${money(rest)} ر.س`,
     b.notes && `📝 ملاحظات: ${b.notes}`,
+    ...(ibans.length ? [GAP, `🏦 *للتحويل البنكي:*`, ...ibans.flatMap((a) => [
+      `• ${a.bank_name || a.name}${a.bank_name && a.name !== a.bank_name ? ` — ${a.name}` : ''}`,
+      `${a.iban}`,
+    ])] : []),
     GAP,
     'نشكر ثقتكم بنا 🙏',
     ORG,
   ])
 }
+
+/** Uppercase, no spaces. Saudi IBANs are SA + 22 digits. */
+export const cleanIban = (v: string) => v.replace(/\s+/g, '').toUpperCase()
+export const ibanOk = (v: string) => { const x = cleanIban(v); return x.startsWith('SA') ? /^SA\d{22}$/.test(x) : /^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(x) }

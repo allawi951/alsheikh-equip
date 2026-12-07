@@ -6,6 +6,7 @@ import { errText, loadAccountsWithBalance, loadEstablishments, loadStaff, loadUn
 import type { Account, Category, Establishment, Lang, Profile, Unit } from '../lib/types'
 import { Badge, Button, Card, Choice, Field, Input, Loading, Money, NumInput, PageTitle, Sheet, toast } from '../components/ui'
 import { LangSwitch } from '../components/LangSwitch'
+import { cleanIban, ibanOk } from '../lib/whatsapp'
 
 export default function Settings() {
   const { t } = useI18n()
@@ -145,7 +146,8 @@ function AccountsSection() {
   }, [form]) // eslint-disable-line react-hooks/exhaustive-deps
   async function save() {
     if (!f.name.trim()) return toast(t('name') + '?', true)
-    const row = { name: f.name.trim(), type: f.type, bank_name: f.bank_name || null, iban: f.iban || null, opening_balance: Number(f.opening_balance) || 0, active: f.active }
+    if (f.type === 'bank' && f.iban.trim() && !ibanOk(f.iban)) return toast(t('ibanBad'), true)
+    const row = { name: f.name.trim(), type: f.type, bank_name: f.bank_name || null, iban: f.type === 'bank' && f.iban.trim() ? cleanIban(f.iban) : null, opening_balance: Number(f.opening_balance) || 0, active: f.active }
     const { error } = editing ? await supabase.from('accounts').update(row).eq('id', editing.id) : await supabase.from('accounts').insert({ ...row, establishment_id: f.establishment_id })
     if (error) return toast(errText(error, t), true)
     toast(t('saved')); reload(); setForm(null)

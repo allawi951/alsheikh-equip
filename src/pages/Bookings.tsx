@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { useI18n } from '../lib/i18n'
-import { BOOKING_SELECT, ensureCustomer, errText, loadBookingPaid, loadCategories, loadCustomers, loadEquipment, loadStaff, loadMainAccounts, must, useLoad } from '../lib/data'
-import { customerMessage, waLink, workerMessage } from '../lib/whatsapp'
+import { BOOKING_SELECT, ensureCustomer, errText, loadBookingPaid, loadEstablishments, loadIbanAccounts, loadCategories, loadCustomers, loadEquipment, loadStaff, loadMainAccounts, must, useLoad } from '../lib/data'
+import { cleanIban, customerMessage, ibanOk, waLink, workerMessage } from '../lib/whatsapp'
+import { useAuth } from '../lib/auth'
 import { addDays, fmtDate, fmtDateTime, fmtDay, fmtTime, localDT, startOfDay, ymd } from '../lib/format'
 import type { Account, Booking, BookingStatus, Customer, Equipment, PricingType, Profile } from '../lib/types'
 import { Badge, Button, Card, Choice, Empty, Field, Input, Loading, Money, NumInput, PageTitle, Select, Sheet, TextArea, toast } from '../components/ui'
@@ -276,9 +277,54 @@ export function BookingForm({ value, defaultDay, onClose, onSaved }: { value: Bo
   )
 }
 
-/** Two big WhatsApp buttons: job details to the worker (Urdu) and a confirmation to the customer (Arabic). */
+const IBAN_KEY = 'waIbans'
+const readSel = (): string[] | null => { try { const v = localStorage.getItem(IBAN_KEY); return v ? JSON.parse(v) : null } catch { return null } }
+const writeSel = (ids: string[]) => { try { localStorage.setItem(IBAN_KEY, JSON.stringify(ids)) } catch { /* ignore */ } }
+
+/** Two big WhatsApp buttons: job details to the worker (Urdu) and a confirmation to the customer (Arabic, with chosen IBANs). */
 export function BookingWhatsApp({ b, paid }: { b: Booking; paid: number }) {
   const { t } = useI18n()
+  const { profile } = useAuth()
+  const isOwner = profile?.role === 'owner'
+  const [ibans, setIbans] = useState<Account[]>([])
+  const [sel, setSel] = useState<string[]>([])
+  const [adding, setAdding] = useState<{ bank: string; iban: string } | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  async function load(selectId?: string) {
+    const list = await loadIbanAccounts()
+    setIbans(list)
+    const saved = readSel()
+    let next = (saved ?? (list[0] ? [list[0].id] : [])).filter((id) => list.some((a) => a.id === id))
+    if (selectId && !next.includes(selectId)) next = [...next, selectId]
+    setSel(next)
+    if (selectId) writeSel(next)
+  }
+  useEffect(() => { if (isOwner) load() }, [isOwner]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  function toggle(id: string) {
+    const next = sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id]
+    setSel(next); writeSel(next)
+  }
+  async function addIban() {
+    if (!adding) return
+    if (!adding.bank.trim()) return toast(t('bankName') + '?', true)
+    if (!ibanOk(adding.iban)) return toast(t('ibanBad'), true)
+    const dup = ibans.find((x) => x.iban === cleanIban(adding.iban))
+    if (dup) { setAdding(null); if (!sel.includes(dup.id)) toggle(dup.id); return toast(t('ibanExists')) }
+    setBusy(true)
+    try {
+      const est = (await loadEstablishments()).find((e) => e.is_main)
+      const r = must(await supabase.from('accounts').insert({
+        name: adding.bank.trim(), type: 'bank', bank_name: adding.bank.trim(), iban: cleanIban(adding.iban), establishment_id: est?.id,
+      }).select('id').single()) as { id: string }
+      setAdding(null)
+      toast(t('saved'))
+      await load(r.id)
+    } catch (e) { toast(errText(e, t), true) } finally { setBusy(false) }
+  }
+
+  const chosen = ibans.filter((a) => sel.includes(a.id))
   const cls = 'flex items-center justify-center gap-3 rounded-2xl py-4 px-3 text-lg font-extrabold text-white shadow-sm active:opacity-80'
   return (
     <div>
@@ -287,7 +333,42 @@ export function BookingWhatsApp({ b, paid }: { b: Booking; paid: number }) {
         <a className={`${cls} bg-green-600`} href={waLink(b.worker?.phone, workerMessage(b))} target="_blank" rel="noreferrer">
           <span className="text-3xl">👷</span><span>{t('sendWorker')}{b.worker?.name ? ` — ${b.worker.name}` : ''}</span>
         </a>
-        <a className={`${cls} bg-emerald-700`} href={waLink(b.customer?.phone, customerMessage(b, paid))} target="_blank" rel="noreferrer">
+
+        {isOwner && (
+          <div className="rounded-2xl border-2 border-emerald-200 bg-emerald-50/60 p-3">
+            <div className="font-extrabold text-emerald-900 mb-2">🏦 {t('ibansInMsg')}</div>
+            {ibans.length === 0 && !adding && <div className="text-sm text-stone-600 mb-2">{t('noIbans')}</div>}
+            <div className="space-y-2">
+              {ibans.map((a) => {
+                const on = sel.includes(a.id)
+                return (
+                  <button key={a.id} type="button" onClick={() => toggle(a.id)} aria-pressed={on}
+                    className={`w-full flex items-center gap-3 rounded-xl border-2 p-3 text-start ${on ? 'border-emerald-600 bg-white' : 'border-stone-200 bg-white/60 opacity-70'}`}>
+                    <span className={`w-7 h-7 shrink-0 rounded-lg border-2 flex items-center justify-center text-lg font-extrabold ${on ? 'bg-emerald-600 border-emerald-600 text-white' : 'border-stone-300'}`}>{on ? '✓' : ''}</span>
+                    <span className="min-w-0">
+                      <span className="block font-extrabold truncate">{a.bank_name || a.name}{a.bank_name && a.name !== a.bank_name ? ` — ${a.name}` : ''}</span>
+                      <span className="block text-sm text-stone-600 num truncate" dir="ltr">{a.iban}</span>
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+            {adding ? (
+              <div className="mt-3 rounded-xl bg-white border p-3">
+                <Field label={t('bankName')}><Input value={adding.bank} placeholder="مصرف الراجحي" onChange={(e) => setAdding({ ...adding, bank: e.target.value })} /></Field>
+                <Field label={t('iban')}><Input dir="ltr" value={adding.iban} placeholder="SA00 0000 0000 0000 0000 0000" onChange={(e) => setAdding({ ...adding, iban: e.target.value })} /></Field>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button type="button" disabled={busy} onClick={addIban}>{busy ? '…' : `✓ ${t('save')}`}</Button>
+                  <Button type="button" variant="light" onClick={() => setAdding(null)}>{t('cancel')}</Button>
+                </div>
+              </div>
+            ) : (
+              <button type="button" onClick={() => setAdding({ bank: '', iban: '' })} className="mt-2 w-full rounded-xl border-2 border-dashed border-emerald-400 py-2.5 font-bold text-emerald-800">➕ {t('addIban')}</button>
+            )}
+          </div>
+        )}
+
+        <a className={`${cls} bg-emerald-700`} href={waLink(b.customer?.phone, customerMessage(b, paid, chosen))} target="_blank" rel="noreferrer">
           <span className="text-3xl">👤</span><span>{t('sendCustomer')}{b.customer?.name ? ` — ${b.customer.name}` : ''}</span>
         </a>
       </div>

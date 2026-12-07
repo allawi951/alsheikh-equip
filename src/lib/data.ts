@@ -140,3 +140,9 @@ export async function ensureCustomer(name: string, phone: string, list: Customer
   const c = must(await supabase.from('customers').insert({ name: n || ph, phone: ph || null }).select('id').single()) as { id: string }
   return c.id
 }
+
+/** Active bank accounts that have an IBAN (owner only; workers get an empty list). */
+export const loadIbanAccounts = async () => {
+  const r = await supabase.from('accounts').select('id, name, type, bank_name, iban, establishment_id').eq('active', true).eq('type', 'bank').not('iban', 'is', null).order('name')
+  return ((r.data ?? []) as Account[]).filter((a) => a.iban)
+}
