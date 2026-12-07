@@ -8,6 +8,7 @@ import { addDays, fmtDate, fmtDateTime, fmtDay, fmtTime, localDT, startOfDay, ym
 import type { Account, Booking, BookingStatus, Customer, Equipment, PricingType, Profile } from '../lib/types'
 import { Badge, Button, Card, Choice, Empty, Field, Input, Loading, Money, NumInput, PageTitle, Select, Sheet, TextArea, toast } from '../components/ui'
 import { TxSheet, type TxPreset } from '../components/TxForm'
+import { BookingsTable } from './BookingsTable'
 
 export { BOOKING_SELECT }
 
@@ -44,6 +45,9 @@ export default function Bookings() {
   const [weekStart, setWeekStart] = useState(addDays(startOfDay(new Date()), -1))
   const [form, setForm] = useState<Booking | 'new' | null>(null)
   const [detail, setDetail] = useState<Booking | null>(null)
+  const [view, setViewState] = useState<'calendar' | 'table'>(() => { try { return localStorage.getItem('bookingsView') === 'table' ? 'table' : 'calendar' } catch { return 'calendar' } })
+  const setView = (v: 'calendar' | 'table') => { setViewState(v); try { localStorage.setItem('bookingsView', v) } catch { /* ignore */ } }
+  const [tick, setTick] = useState(0)
   const days = useMemo(() => Array.from({ length: 7 }, (_, i) => addDays(weekStart, i)), [weekStart])
 
   // load whole visible week once, so we can show dots per day
@@ -54,12 +58,25 @@ export default function Bookings() {
       .lt('start_at', to).gt('end_at', from).order('start_at')) as Booking[]
   }, [weekStart])
 
+  const reloadAll = () => { reload(); setTick((x) => x + 1) }
   const dayList = (data ?? []).filter((b) => new Date(b.start_at) < addDays(day, 1) && new Date(b.end_at) > day)
   const countFor = (d: Date) => (data ?? []).filter((b) => b.status !== 'cancelled' && new Date(b.start_at) < addDays(d, 1) && new Date(b.end_at) > d).length
 
   return (
     <div>
+      <div className="print:hidden">
       <PageTitle action={<Button onClick={() => setForm('new')}>➕ {t('newBooking')}</Button>}>{t('bookings')}</PageTitle>
+      <div className="grid grid-cols-2 gap-1 p-1 mb-4 rounded-2xl bg-stone-200/70">
+        {(['calendar', 'table'] as const).map((v) => (
+          <button key={v} onClick={() => setView(v)} aria-pressed={view === v}
+            className={`rounded-xl py-2.5 font-extrabold text-lg ${view === v ? 'bg-white shadow text-brand-700' : 'text-stone-600'}`}>
+            {v === 'calendar' ? `📅 ${t('calendarView')}` : `📋 ${t('tableView')}`}
+          </button>
+        ))}
+      </div>
+      </div>
+
+      {view === 'table' ? <BookingsTable onOpen={setDetail} tick={tick} /> : <>
 
       <div className="flex items-center gap-1 mb-4">
         <button className="w-10 h-14 rounded-xl bg-white border text-xl" onClick={() => setWeekStart(addDays(weekStart, -7))}>{lang === 'en' ? '‹' : '›'}</button>
@@ -85,9 +102,10 @@ export default function Bookings() {
       {loading ? <Loading /> : dayList.length === 0 ? <Empty text={t('noBookings')} /> : (
         <div className="space-y-3">{dayList.map((b) => <BookingCard key={b.id} b={b} onClick={() => setDetail(b)} />)}</div>
       )}
+      </>}
 
-      <BookingForm value={form} defaultDay={day} onClose={() => setForm(null)} onSaved={reload} />
-      <BookingDetail b={detail} onClose={() => setDetail(null)} onChanged={reload} onEdit={(b) => { setDetail(null); setForm(b) }} />
+      <BookingForm value={form} defaultDay={day} onClose={() => setForm(null)} onSaved={reloadAll} />
+      <BookingDetail b={detail} onClose={() => setDetail(null)} onChanged={reloadAll} onEdit={(b) => { setDetail(null); setForm(b) }} />
     </div>
   )
 }

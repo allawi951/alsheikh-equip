@@ -59,12 +59,15 @@ export function PrintReport({ doc }: { doc: ReportDoc | null }) {
         </div>
       )}
 
-      {doc.tables.map((tb, ti) => (
-        <section key={ti} className="mb-6 break-inside-avoid-page">
+      {doc.tables.map((tb, ti) => {
+        const wide = tb.head.length >= 7
+        const pad = wide ? 'p-1.5' : 'p-3'
+        return (
+        <section key={ti} className={`mb-6 ${tb.rows.length <= 12 ? 'break-inside-avoid-page' : ''}`}>
           {tb.title && <h2 className="text-2xl font-extrabold mb-2">{tb.icon ?? '📋'} {tb.title}</h2>}
-          <table className="w-full border-collapse text-lg">
+          <table className={`w-full border-collapse ${wide ? 'text-[13px] leading-snug' : 'text-lg'}`}>
             <thead>
-              <tr>{tb.head.map((h, i) => <th key={i} className="bg-stone-800 text-white p-3 font-extrabold text-start border border-stone-700">{h}</th>)}</tr>
+              <tr>{tb.head.map((h, i) => <th key={i} className={`bg-stone-800 text-white ${pad} font-extrabold text-start border border-stone-700`}>{h}</th>)}</tr>
             </thead>
             <tbody>
               {tb.rows.length === 0 && <tr><td colSpan={tb.head.length} className="p-6 text-center text-stone-400 border border-stone-200">—</td></tr>}
@@ -74,7 +77,8 @@ export function PrintReport({ doc }: { doc: ReportDoc | null }) {
                   <tr key={ri} className={ri % 2 ? 'bg-stone-100' : 'bg-white'}>
                     {r.map((c, ci) => {
                       const kind = colKind(tb, ci, c)
-                      return <td key={ci} className={`p-3 border border-stone-200 ${ci === 0 ? 'font-bold' : ''} ${kind !== 'text' ? 'font-bold whitespace-nowrap' : ''} ${kind === 'money' && tone ? toneText[tone] : ''} ${typeof c === 'number' && c < 0 ? 'text-rose-700' : ''}`}>{fmt(c, kind)}</td>
+                      const ct = tb.colTones?.[ci] ?? tone
+                      return <td key={ci} className={`${pad} border border-stone-200 whitespace-pre-line ${ci === 0 ? 'font-bold' : ''} ${kind !== 'text' ? 'font-bold whitespace-nowrap' : ''} ${kind === 'money' && ct ? toneText[ct] : ''} ${typeof c === 'number' && c < 0 ? 'text-rose-700' : ''}`}>{fmt(c, kind)}</td>
                     })}
                   </tr>
                 )
@@ -83,13 +87,14 @@ export function PrintReport({ doc }: { doc: ReportDoc | null }) {
             {tb.foot && (
               <tfoot>
                 <tr className="bg-amber-100">
-                  {tb.foot.map((c, ci) => <td key={ci} className="p-3 border-t-4 border-amber-700 border-x border-b border-stone-200 font-extrabold text-xl whitespace-nowrap">{c === '' || c == null ? '' : fmt(c, colKind(tb, ci, c))}</td>)}
+                  {tb.foot.map((c, ci) => <td key={ci} className={`${pad} border-t-4 border-amber-700 border-x border-b border-stone-200 font-extrabold whitespace-nowrap ${wide ? 'text-sm' : 'text-xl'} ${tb.colTones?.[ci] ? toneText[tb.colTones[ci]!] : ''}`}>{c === '' || c == null ? '' : fmt(c, colKind(tb, ci, c))}</td>)}
                 </tr>
               </tfoot>
             )}
           </table>
         </section>
-      ))}
+        )
+      })}
       <footer className="text-center text-stone-400 text-sm mt-8">{doc.org}</footer>
     </div>
   )

@@ -13,6 +13,8 @@ export interface ReportTable {
   kinds?: ColKind[]
   /** optional color per row (e.g. green income / red expense) */
   rowTones?: (Tone | null)[]
+  /** optional color per column (wins over rowTones), e.g. paid green / remaining red */
+  colTones?: (Tone | null)[]
 }
 
 export interface ReportDoc {

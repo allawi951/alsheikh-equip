@@ -75,8 +75,8 @@ export async function exportExcel(doc: ReportDoc, filename: string, rtl = true) 
     tb.rows.forEach((row, ri) => {
       const r = ws.addRow(row.map((v) => (v == null || v === '' ? '' : v)))
       r.height = 20
-      const tone = tb.rowTones?.[ri]
       row.forEach((v, i) => {
+        const tone = tb.colTones?.[i] ?? tb.rowTones?.[ri]
         const c = r.getCell(i + 1)
         const kind = colKind(tb, i, v)
         if (ri % 2) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.zebra } }
