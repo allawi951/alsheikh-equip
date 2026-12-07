@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { supabase } from './supabase'
+import { DEFAULT_MSG, type MsgSettings } from './whatsapp'
 import type { Account, Booking, Category, Customer, Equipment, Establishment, Profile, Unit } from './types'
 
 /** Tiny data hook: runs `fn`, re-runs when deps change, exposes reload(). */
@@ -65,7 +66,7 @@ export const loadMainAccounts = async () => {
   return a.filter((x) => x.establishment_id === main)
 }
 
-export const BOOKING_SELECT = '*, equipment:equipment(name), customer:customers(name, phone), worker:profiles!bookings_worker_id_fkey(name, phone)'
+export const BOOKING_SELECT = '*, equipment:equipment(name), customer:customers(name, phone), worker:profiles!bookings_worker_id_fkey(name, phone, urdu_script)'
 
 type Pay = { amount: number; booking_id: string | null; customer_id: string | null }
 
@@ -145,4 +146,18 @@ export async function ensureCustomer(name: string, phone: string, list: Customer
 export const loadIbanAccounts = async () => {
   const r = await supabase.from('accounts').select('id, name, type, bank_name, iban, establishment_id').eq('active', true).eq('type', 'bank').not('iban', 'is', null).order('name')
   return ((r.data ?? []) as Account[]).filter((a) => a.iban)
+}
+
+let msgCache: Promise<MsgSettings> | null = null
+/** Customer WhatsApp message style chosen in settings (cached until saved again). */
+export function loadMsgSettings() {
+  msgCache ??= (async () => {
+    const r = await supabase.from('app_settings').select('value').eq('key', 'customer_msg').maybeSingle()
+    return { ...DEFAULT_MSG, ...((r.data?.value as MsgSettings | undefined) ?? {}) }
+  })()
+  return msgCache
+}
+export async function saveMsgSettings(v: MsgSettings) {
+  must(await supabase.from('app_settings').upsert({ key: 'customer_msg', value: v, updated_at: new Date().toISOString() }))
+  msgCache = Promise.resolve(v)
 }

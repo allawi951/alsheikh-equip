@@ -1,7 +1,7 @@
 export type Lang = 'ar' | 'en' | 'ur'
 export type Role = 'owner' | 'worker'
 
-export interface Profile { id: string; name: string; phone: string; role: Role; lang: Lang; can_collect: boolean; active: boolean }
+export interface Profile { id: string; name: string; phone: string; role: Role; lang: Lang; can_collect: boolean; active: boolean; urdu_script?: 'arabic' | 'roman' }
 export interface Equipment { id: string; name: string; kind: string | null; plate_no: string | null; status: 'available' | 'maintenance' | 'out_of_service'; rate_hour: number | null; rate_day: number | null; rate_trip: number | null; meter_hours: number; notes: string | null; active: boolean }
 export interface Customer { id: string; name: string; phone: string | null; notes?: string | null }
 export interface Establishment { id: string; name: string; is_main: boolean; sort: number }
@@ -15,7 +15,7 @@ export interface Booking {
   start_at: string; end_at: string; pricing_type: PricingType; qty: number; rate: number; total: number
   status: BookingStatus; location: string | null; notes: string | null
   started_at: string | null; finished_at: string | null; meter_start: number | null; meter_end: number | null
-  equipment?: { name: string } | null; customer?: { name: string; phone: string | null } | null; worker?: { name: string; phone?: string | null } | null
+  equipment?: { name: string } | null; customer?: { name: string; phone: string | null } | null; worker?: { name: string; phone?: string | null; urdu_script?: 'arabic' | 'roman' } | null
 }
 export interface Tx {
   id: string; kind: 'income' | 'expense' | 'transfer'; amount: number; tx_date: string

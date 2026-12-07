@@ -1,12 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { supabase, normalizePhone } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
 import { LANGS, locName, useI18n } from '../lib/i18n'
-import { errText, loadAccountsWithBalance, loadEstablishments, loadStaff, loadUnits, must, useLoad } from '../lib/data'
+import { errText, loadIbanAccounts, loadMsgSettings, saveMsgSettings, loadAccountsWithBalance, loadEstablishments, loadStaff, loadUnits, must, useLoad } from '../lib/data'
 import type { Account, Category, Establishment, Lang, Profile, Unit } from '../lib/types'
 import { Badge, Button, Card, Choice, Field, Input, Loading, Money, NumInput, PageTitle, Sheet, toast } from '../components/ui'
 import { LangSwitch } from '../components/LangSwitch'
-import { cleanIban, ibanOk } from '../lib/whatsapp'
+import { cleanIban, customerMessage, DEFAULT_MSG, ibanOk, PLACEHOLDERS, PRESETS, SAMPLE_BOOKING, templateOf, type MsgSettings, type MsgStyle, type UrduScript } from '../lib/whatsapp'
 
 export default function Settings() {
   const { t } = useI18n()
@@ -21,6 +21,7 @@ export default function Settings() {
       </Card>
       <StaffSection onPin={setPinOpen} />
       <EstablishmentsSection />
+      <MessagesSection />
       <AccountsSection />
       <CategoriesSection />
       <UnitsSection />
@@ -29,13 +30,13 @@ export default function Settings() {
   )
 }
 
-function Section({ title, onAdd, children }: { title: string; onAdd: () => void; children: React.ReactNode }) {
+function Section({ title, onAdd, children }: { title: string; onAdd?: () => void; children: React.ReactNode }) {
   const { t } = useI18n()
   return (
     <section className="mb-8">
       <div className="flex justify-between items-center mb-2">
         <h2 className="text-xl font-extrabold">{title}</h2>
-        <Button variant="light" onClick={onAdd}>➕ {t('add')}</Button>
+        {onAdd && <Button variant="light" onClick={onAdd}>➕ {t('add')}</Button>}
       </div>
       {children}
     </section>
@@ -65,12 +66,12 @@ function StaffSection({ onPin }: { onPin: (p: Profile) => void }) {
   const { profile: me } = useAuth()
   const { data, loading, reload } = useLoad(loadStaff)
   const [form, setForm] = useState<Profile | 'new' | null>(null)
-  const [f, setF] = useState({ name: '', phone: '', pin: '', role: 'worker' as Profile['role'], lang: 'ur' as Lang, can_collect: true, active: true })
+  const [f, setF] = useState({ name: '', phone: '', pin: '', role: 'worker' as Profile['role'], lang: 'ur' as Lang, can_collect: true, active: true, urdu_script: 'arabic' as UrduScript })
   const editing = form && form !== 'new' ? form : null
   useEffect(() => {
     if (!form) return
-    setF(editing ? { name: editing.name, phone: editing.phone, pin: '', role: editing.role, lang: editing.lang, can_collect: editing.can_collect, active: editing.active }
-      : { name: '', phone: '', pin: '', role: 'worker', lang: 'ur', can_collect: true, active: true })
+    setF(editing ? { name: editing.name, phone: editing.phone, pin: '', role: editing.role, lang: editing.lang, can_collect: editing.can_collect, active: editing.active, urdu_script: editing.urdu_script ?? 'arabic' }
+      : { name: '', phone: '', pin: '', role: 'worker', lang: 'ur', can_collect: true, active: true, urdu_script: 'arabic' })
   }, [form]) // eslint-disable-line react-hooks/exhaustive-deps
 
   async function save() {
@@ -79,10 +80,11 @@ function StaffSection({ onPin }: { onPin: (p: Profile) => void }) {
     try {
       if (editing) {
         if (editing.id === me?.id && (f.role !== 'owner' || !f.active)) return toast(t('error'), true)
-        must(await supabase.from('profiles').update({ name: f.name.trim(), role: f.role, lang: f.lang, can_collect: f.can_collect, active: f.active }).eq('id', editing.id))
+        must(await supabase.from('profiles').update({ name: f.name.trim(), role: f.role, lang: f.lang, can_collect: f.can_collect, active: f.active, urdu_script: f.urdu_script }).eq('id', editing.id))
         if (phone !== editing.phone) must(await supabase.rpc('update_staff_phone', { p_user: editing.id, p_phone: phone }))
       } else {
         must(await supabase.rpc('create_staff', { p_name: f.name.trim(), p_phone: phone, p_pin: f.pin, p_role: f.role, p_lang: f.lang, p_can_collect: f.can_collect }))
+        if (f.urdu_script !== 'arabic') must(await supabase.from('profiles').update({ urdu_script: f.urdu_script }).eq('phone', phone))
       }
       toast(t('saved')); reload(); setForm(null)
     } catch (e) { toast(errText(e, t), true) }
@@ -117,6 +119,14 @@ function StaffSection({ onPin }: { onPin: (p: Profile) => void }) {
         <Field label={t('language')}>
           <Choice value={f.lang} onChange={(l) => setF({ ...f, lang: l })} options={LANGS.map((l) => ({ v: l.code, label: l.label }))} />
         </Field>
+        {f.role === 'worker' && (
+          <Field label={`💬 ${t('urduScript')}`} hint={t('urduScriptHint')}>
+            <Choice value={f.urdu_script} cols={2} onChange={(v) => setF({ ...f, urdu_script: v })} options={[
+              { v: 'arabic', label: <span><span className="block text-xl">نئی بکنگ</span><span className="text-xs">{t('urduArabic')}</span></span> },
+              { v: 'roman', label: <span><span className="block text-xl" dir="ltr">Nayi Booking</span><span className="text-xs">{t('urduRoman')}</span></span> },
+            ]} />
+          </Field>
+        )}
         {f.role === 'worker' && (
           <label className="flex items-center gap-3 mb-3 font-bold"><input type="checkbox" className="w-6 h-6" checked={f.can_collect} onChange={(e) => setF({ ...f, can_collect: e.target.checked })} />{t('canCollect')}</label>
         )}
@@ -304,6 +314,90 @@ function EstablishmentsSection() {
       </div>
       <Sheet open={!!form} onClose={() => setForm(null)} title={editing ? editing.name : t('establishment')} footer={<Button big onClick={save}>✓ {t('save')}</Button>}>
         <Field label={t('name')}><Input autoFocus value={name} onChange={(e) => setName(e.target.value)} /></Field>
+      </Sheet>
+    </Section>
+  )
+}
+
+const STYLE_ICON: Record<MsgStyle, string> = { natural: '🙂', friendly: '🤝', formal: '🎩', firm: '⚠️', custom: '✍️' }
+
+/** Customer WhatsApp message: pick a ready style or write your own template with fill-in fields; live preview. */
+function MessagesSection() {
+  const { t } = useI18n()
+  const [cur, setCur] = useState<MsgSettings>(DEFAULT_MSG)
+  const [draft, setDraft] = useState<MsgSettings | null>(null)
+  const [ibans, setIbans] = useState<Account[]>([])
+  const area = useRef<HTMLTextAreaElement>(null)
+  const caret = useRef<number | null>(null)
+  // put the cursor right after an inserted field once the new text is on screen
+  useLayoutEffect(() => {
+    const el = area.current
+    if (el && caret.current != null) { el.focus(); el.setSelectionRange(caret.current, caret.current); caret.current = null }
+  }, [draft?.template])
+  useEffect(() => { loadMsgSettings().then(setCur); loadIbanAccounts().then((a) => setIbans(a.slice(0, 1))) }, [])
+
+  const styles: MsgStyle[] = ['natural', 'friendly', 'formal', 'firm', 'custom']
+  function pick(st: MsgStyle) {
+    if (!draft) return
+    // starting a custom message: begin from the style that was showing, so there is something to edit
+    setDraft(st === 'custom' ? { style: 'custom', template: draft.style === 'custom' ? draft.template : templateOf(draft) } : { ...draft, style: st })
+  }
+  function insert(ph: string) {
+    if (!draft) return
+    const el = area.current
+    const tpl = draft.template ?? ''
+    const at = el ? Math.min(el.selectionStart, tpl.length) : tpl.length
+    const end = el ? Math.min(el.selectionEnd, tpl.length) : at
+    const tag = `{${ph}}`
+    caret.current = at + tag.length
+    setDraft({ ...draft, template: tpl.slice(0, at) + tag + tpl.slice(end) })
+  }
+  async function save() {
+    if (!draft) return
+    if (draft.style === 'custom' && !draft.template?.trim()) return toast(t('msgEmpty'), true)
+    try { await saveMsgSettings(draft); setCur(draft); setDraft(null); toast(t('saved')) } catch (e) { toast(errText(e, t), true) }
+  }
+  const show = draft ?? cur
+  const preview = customerMessage(SAMPLE_BOOKING, 500, ibans, show)
+
+  return (
+    <Section title={`💬 ${t('waMessages')}`}>
+      <Card onClick={() => setDraft({ ...cur })} className="!p-3 flex justify-between items-center">
+        <div>
+          <div className="font-extrabold">👤 {t('customerMsgStyle')}</div>
+          <div className="text-stone-500 text-sm">{t('workerMsgNote')}</div>
+        </div>
+        <Badge tone="amber">{STYLE_ICON[cur.style]} {t(`style_${cur.style}`)}</Badge>
+      </Card>
+      <Sheet open={!!draft} onClose={() => setDraft(null)} title={`💬 ${t('customerMsgStyle')}`} footer={<Button big onClick={save}>✓ {t('save')}</Button>}>
+        {draft && <>
+          <div className="grid grid-cols-2 gap-2 mb-4">
+            {styles.map((st) => (
+              <button key={st} type="button" onClick={() => pick(st)} aria-pressed={draft.style === st}
+                className={`rounded-2xl border-2 p-3 text-start ${st === 'custom' ? 'col-span-2' : ''} ${draft.style === st ? 'border-brand-600 bg-brand-50' : 'border-stone-200 bg-white'}`}>
+                <div className="font-extrabold text-lg">{STYLE_ICON[st]} {t(`style_${st}`)}</div>
+                <div className="text-xs text-stone-500">{t(`styleHint_${st}`)}</div>
+              </button>
+            ))}
+          </div>
+          {draft.style === 'custom' && <>
+            <Field label={`✍️ ${t('writeMsg')}`} hint={t('writeMsgHint')}>
+              <textarea ref={area} dir="rtl" rows={12} value={draft.template ?? ''} onChange={(e) => setDraft({ ...draft, template: e.target.value })}
+                className="w-full rounded-xl border border-stone-300 bg-white px-3 py-3 text-base leading-relaxed focus:outline-none focus:ring-2 focus:ring-brand-500" />
+            </Field>
+            <div className="font-bold text-stone-600 mb-2 -mt-1">{t('tapToInsert')}</div>
+            <div className="flex flex-wrap gap-2 mb-4">
+              {PLACEHOLDERS.map((ph) => (
+                <button key={ph} type="button" onClick={() => insert(ph)} className="rounded-full border-2 border-brand-300 bg-white px-3 py-1.5 font-bold text-brand-800">+ {ph}</button>
+              ))}
+            </div>
+            <button type="button" onClick={() => setDraft({ ...draft, template: PRESETS.natural })} className="text-sm underline text-stone-500 mb-4">{t('resetMsg')}</button>
+          </>}
+          <div className="font-extrabold mb-2">👁️ {t('preview')}</div>
+          <div className="rounded-2xl bg-[#e5ddd5] p-3">
+            <div className="ms-auto max-w-[92%] rounded-2xl rounded-se-sm bg-[#dcf8c6] p-3 shadow-sm whitespace-pre-wrap text-[15px] leading-relaxed">{preview}</div>
+          </div>
+        </>}
       </Sheet>
     </Section>
   )

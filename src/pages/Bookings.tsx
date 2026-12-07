@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { useI18n } from '../lib/i18n'
-import { BOOKING_SELECT, ensureCustomer, errText, loadBookingPaid, loadEstablishments, loadIbanAccounts, loadCategories, loadCustomers, loadEquipment, loadStaff, loadMainAccounts, must, useLoad } from '../lib/data'
-import { cleanIban, customerMessage, ibanOk, waLink, workerMessage } from '../lib/whatsapp'
+import { BOOKING_SELECT, ensureCustomer, errText, loadBookingPaid, loadEstablishments, loadIbanAccounts, loadMsgSettings, loadCategories, loadCustomers, loadEquipment, loadStaff, loadMainAccounts, must, useLoad } from '../lib/data'
+import { cleanIban, customerMessage, DEFAULT_MSG, ibanOk, waLink, workerMessage, type MsgSettings } from '../lib/whatsapp'
 import { useAuth } from '../lib/auth'
 import { addDays, fmtDate, fmtDateTime, fmtDay, fmtTime, localDT, startOfDay, ymd } from '../lib/format'
 import type { Account, Booking, BookingStatus, Customer, Equipment, PricingType, Profile } from '../lib/types'
@@ -370,6 +370,8 @@ export function BookingWhatsApp({ b, paid }: { b: Booking; paid: number }) {
   const [sel, setSel] = useState<string[]>([])
   const [adding, setAdding] = useState<{ bank: string; iban: string } | null>(null)
   const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<MsgSettings>(DEFAULT_MSG)
+  useEffect(() => { loadMsgSettings().then(setMsg).catch(() => {}) }, [])
 
   async function load(selectId?: string) {
     const list = await loadIbanAccounts()
@@ -410,7 +412,7 @@ export function BookingWhatsApp({ b, paid }: { b: Booking; paid: number }) {
     <div>
       <div className="font-bold text-stone-500 mb-2">💬 {t('sendWhats')}</div>
       <div className="grid gap-3">
-        <a className={`${cls} bg-green-600`} href={waLink(b.worker?.phone, workerMessage(b))} target="_blank" rel="noreferrer">
+        <a className={`${cls} bg-green-600`} href={waLink(b.worker?.phone, workerMessage(b, b.worker?.urdu_script))} target="_blank" rel="noreferrer">
           <span className="text-3xl">👷</span><span>{t('sendWorker')}{b.worker?.name ? ` — ${b.worker.name}` : ''}</span>
         </a>
 
@@ -448,7 +450,7 @@ export function BookingWhatsApp({ b, paid }: { b: Booking; paid: number }) {
           </div>
         )}
 
-        <a className={`${cls} bg-emerald-700`} href={waLink(b.customer?.phone, customerMessage(b, paid, chosen))} target="_blank" rel="noreferrer">
+        <a className={`${cls} bg-emerald-700`} href={waLink(b.customer?.phone, customerMessage(b, paid, chosen, msg))} target="_blank" rel="noreferrer">
           <span className="text-3xl">👤</span><span>{t('sendCustomer')}{b.customer?.name ? ` — ${b.customer.name}` : ''}</span>
         </a>
       </div>
