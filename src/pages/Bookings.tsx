@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { useI18n } from '../lib/i18n'
 import { BOOKING_SELECT, ensureCustomer, errText, loadBookingPaid, loadEstablishments, loadIbanAccounts, loadCategories, loadCustomers, loadEquipment, loadStaff, loadMainAccounts, must, useLoad } from '../lib/data'
@@ -94,6 +94,73 @@ export default function Bookings() {
 
 function hoursBetween(a: string, b: string) { return Math.max(0, (new Date(b).getTime() - new Date(a).getTime()) / 36e5) }
 
+/** Arabic-friendly search key: unify alef/ta-marbuta/ya forms, drop diacritics and spaces. */
+const normAr = (s: string) => s.toLowerCase().replace(/[\u064B-\u0652\u0640]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/\s+/g, '')
+const digits = (s: string | null | undefined) => (s ?? '').replace(/\D/g, '')
+
+/** Customer combobox: tap to list all customers, type to filter by name or mobile, or keep the typed name as a new customer. */
+function CustomerPicker({ custs, name, phone, id, onChange }: {
+  custs: Customer[]; name: string; phone: string; id: string
+  onChange: (v: { name: string; phone: string; id: string }) => void
+}) {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const h = (e: PointerEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false) }
+    document.addEventListener('pointerdown', h)
+    return () => document.removeEventListener('pointerdown', h)
+  }, [open])
+
+  const q = normAr(name)
+  const qd = digits(name)
+  const list = (id ? custs : custs.filter((c) => !q || normAr(c.name).includes(q) || (qd.length >= 3 && digits(c.phone).includes(qd))))
+  const exact = custs.find((c) => normAr(c.name) === q)
+  const picked = custs.find((c) => c.id === id)
+
+  return (
+    <div className="mb-3">
+      <div className="grid grid-cols-2 gap-2">
+        <div ref={box} className="relative">
+          <label className="block font-bold text-stone-700 mb-1" htmlFor="cust-name">👤 {t('customerName')}</label>
+          <div className="relative">
+            <Input id="cust-name" role="combobox" aria-expanded={open} aria-controls="cust-options" autoComplete="off" value={name}
+              className="!pe-10" placeholder={t('searchOrNew')}
+              onFocus={() => setOpen(true)}
+              onChange={(e) => { onChange({ name: e.target.value, phone: id ? '' : phone, id: '' }); setOpen(true) }} />
+            <button type="button" aria-label={t('customers')} tabIndex={-1} onClick={() => setOpen(!open)}
+              className="absolute inset-y-0 end-0 w-10 flex items-center justify-center text-stone-500 text-lg">▾</button>
+          </div>
+          {open && (
+            <div id="cust-options" role="listbox" className="absolute z-30 mt-1 w-[calc(200%+0.5rem)] max-h-72 overflow-y-auto rounded-2xl border-2 border-stone-200 bg-white shadow-xl">
+              {name.trim() && !exact && !id && !/^[\d\s+]+$/.test(name.trim()) && (
+                <button type="button" role="option" aria-selected={false} onClick={() => setOpen(false)}
+                  className="w-full text-start px-4 py-3 border-b bg-brand-50 font-extrabold text-brand-800">➕ {t('newCustomer')}: «{name.trim()}»</button>
+              )}
+              {list.length === 0 && !name.trim() && <div className="px-4 py-3 text-stone-500">{t('noCustomersYet')}</div>}
+              {list.map((c) => (
+                <button key={c.id} type="button" role="option" aria-selected={c.id === id}
+                  onClick={() => { onChange({ name: c.name, phone: c.phone ?? '', id: c.id }); setOpen(false) }}
+                  className={`w-full flex justify-between items-center gap-2 text-start px-4 py-3 border-b last:border-b-0 active:bg-stone-100 ${c.id === id ? 'bg-emerald-50' : ''}`}>
+                  <span className="font-bold truncate">👤 {c.name}</span>
+                  <span className="text-sm text-stone-500 num shrink-0" dir="ltr">{c.phone ?? ''}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <Field label={`📞 ${t('customerPhone')}`}><Input type="tel" dir="ltr" inputMode="tel" placeholder="05xxxxxxxx" value={phone} onChange={(e) => onChange({ name, phone: e.target.value, id })} /></Field>
+      </div>
+      <p className="text-sm font-bold mt-1">
+        {picked ? <span className="text-emerald-700">✓ {t('existingCustomer')}</span>
+          : name.trim() ? <span className="text-brand-700">➕ {t('customerAuto')}</span>
+          : <span className="text-stone-400">{t('pickOrType')}</span>}
+      </p>
+    </div>
+  )
+}
+
 export function BookingForm({ value, defaultDay, onClose, onSaved }: { value: Booking | 'new' | null; defaultDay?: Date; onClose: () => void; onSaved: () => void }) {
   const { t, lang } = useI18n()
   const [eqs, setEqs] = useState<Equipment[]>([])
@@ -103,6 +170,7 @@ export function BookingForm({ value, defaultDay, onClose, onSaved }: { value: Bo
   const [eq, setEq] = useState('')
   const [custName, setCustName] = useState('')
   const [custPhone, setCustPhone] = useState('')
+  const [custId, setCustId] = useState('')
   const [sent, setSent] = useState<{ b: Booking; paid: number } | null>(null)
   const [start, setStart] = useState('')
   const [end, setEnd] = useState('')
@@ -130,7 +198,7 @@ export function BookingForm({ value, defaultDay, onClose, onSaved }: { value: Bo
     })
     setDeposit(''); setSent(null)
     if (editing) {
-      setEq(editing.equipment_id); setCustName(editing.customer?.name ?? ''); setCustPhone(editing.customer?.phone ?? ''); setWorker(editing.worker_id ?? '')
+      setEq(editing.equipment_id); setCustName(editing.customer?.name ?? ''); setCustPhone(editing.customer?.phone ?? ''); setCustId(editing.customer_id ?? ''); setWorker(editing.worker_id ?? '')
       setStart(localDT(new Date(editing.start_at))); setEnd(localDT(new Date(editing.end_at)))
       setPtype(editing.pricing_type); setQty(String(editing.qty)); setRate(String(editing.rate))
       setLocation(editing.location ?? ''); setNotes(editing.notes ?? '')
@@ -138,7 +206,7 @@ export function BookingForm({ value, defaultDay, onClose, onSaved }: { value: Bo
       const d = new Date(defaultDay ?? new Date())
       const s = new Date(d); s.setHours(7, 0, 0, 0)
       const e2 = new Date(d); e2.setHours(17, 0, 0, 0)
-      setStart(localDT(s)); setEnd(localDT(e2)); setCustName(''); setCustPhone(''); setWorker(''); setLocation(''); setNotes(''); setQty('10'); setEq(''); setRate('')
+      setStart(localDT(s)); setEnd(localDT(e2)); setCustName(''); setCustPhone(''); setCustId(''); setWorker(''); setLocation(''); setNotes(''); setQty('10'); setEq(''); setRate('')
     }
   }, [value]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -161,7 +229,12 @@ export function BookingForm({ value, defaultDay, onClose, onSaved }: { value: Bo
     if (new Date(end) <= new Date(start)) return toast(t('endBeforeStart'), true)
     setBusy(true)
     try {
-      const customer_id = await ensureCustomer(custName, custPhone, custs)
+      let customer_id: string | null
+      const picked = custs.find((c) => c.id === custId)
+      if (picked) {
+        customer_id = picked.id
+        if (custPhone.trim() && !picked.phone) await supabase.from('customers').update({ phone: custPhone.trim() }).eq('id', picked.id)
+      } else customer_id = await ensureCustomer(custName, custPhone, custs)
       const row = {
         equipment_id: eq, customer_id, worker_id: worker || null,
         start_at: new Date(start).toISOString(), end_at: new Date(end).toISOString(),
@@ -207,19 +280,8 @@ export function BookingForm({ value, defaultDay, onClose, onSaved }: { value: Bo
         </Select>
       </Field>
 
-      <div className="grid grid-cols-2 gap-2">
-        <Field label={`👤 ${t('customerName')}`}>
-          <Input list="cust-list" value={custName} autoComplete="off" onChange={(e) => {
-            const v = e.target.value
-            setCustName(v)
-            const c = custs.find((x) => x.name === v)
-            if (c?.phone) setCustPhone(c.phone)
-          }} />
-          <datalist id="cust-list">{custs.map((c) => <option key={c.id} value={c.name}>{c.phone ?? ''}</option>)}</datalist>
-        </Field>
-        <Field label={`📞 ${t('customerPhone')}`}><Input type="tel" dir="ltr" inputMode="tel" placeholder="05xxxxxxxx" value={custPhone} onChange={(e) => setCustPhone(e.target.value)} /></Field>
-      </div>
-      <p className="text-xs text-stone-500 -mt-2 mb-3">✓ {t('customerAuto')}</p>
+      <CustomerPicker custs={custs} name={custName} phone={custPhone} id={custId}
+        onChange={(v) => { setCustName(v.name); setCustPhone(v.phone); setCustId(v.id) }} />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-2">
         <Field label={t('start')}><Input type="datetime-local" value={start} onChange={(e) => { setStart(e.target.value); autoQty(ptype, e.target.value, end) }} /></Field>
