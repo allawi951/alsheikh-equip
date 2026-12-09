@@ -12,6 +12,8 @@
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",
     "exceljs": "^4.4.0",
+    "html2canvas-pro": "^1.5.8",
+    "jspdf": "^4.2.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-router-dom": "^7.18.7"

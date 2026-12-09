@@ -13,7 +13,7 @@ export type BookingStatus = 'booked' | 'in_progress' | 'done' | 'cancelled'
 export interface Booking {
   id: string; equipment_id: string; customer_id: string | null; worker_id: string | null
   start_at: string; end_at: string; pricing_type: PricingType; qty: number; rate: number; total: number
-  status: BookingStatus; location: string | null; notes: string | null
+  status: BookingStatus; location: string | null; notes: string | null; invoice_no?: number
   started_at: string | null; finished_at: string | null; meter_start: number | null; meter_end: number | null
   equipment?: { name: string } | null; customer?: { name: string; phone: string | null } | null; worker?: { name: string; phone?: string | null; urdu_script?: 'arabic' | 'roman' } | null
 }

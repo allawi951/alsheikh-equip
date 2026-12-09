@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { supabase } from '../lib/supabase'
 import { locName, useI18n } from '../lib/i18n'
-import { loadAccountsWithBalance, loadEquipment, loadEstablishments, must, useLoad } from '../lib/data'
+import { ledger, loadAccountsWithBalance, loadEquipment, loadEstablishments, must, useLoad } from '../lib/data'
 import { fmtDate, money, monthRange, shareWhatsApp, yearRange } from '../lib/format'
 import { exportExcel } from '../lib/excel'
 import { colKind, type Cell, type ReportDoc, type ReportTable } from '../lib/report'
@@ -63,8 +63,36 @@ export default function Reports() {
       }
     }
 
+    if (rep === 'company' && !curEst!.is_main) {
+      // father: expenses I paid and their repayments — a ledger, no profit
+      const all = must(await supabase.from('transactions').select('id, kind, amount, tx_date, created_at, notes, custom_category, account:accounts!transactions_account_id_fkey(name), category:categories(name_ar,name_en,name_ur,icon)')
+        .eq('establishment_id', curEst!.id).neq('kind', 'transfer').order('tx_date').order('created_at')) as unknown as (Tx & { created_at: string })[]
+      const book = ledger(all)
+      const inP = all.filter((x) => x.tx_date >= range.from && x.tx_date <= range.to)
+      const st = (id: string) => ({ settled: `✓ ${t('settled')}`, partial: t('partlySettled'), open: t('notSettled') })[book.status.get(id) ?? 'open']
+      const exps = inP.filter((x) => x.kind === 'expense'), reps = inP.filter((x) => x.kind === 'income')
+      const sumOf = (l: Tx[]) => l.reduce((s, x) => s + Number(x.amount), 0)
+      return {
+        stats: [
+          { label: t('expensesPaid'), value: book.spent, tone: 'red', icon: '🧾' },
+          { label: t('repaid'), value: book.repaid, tone: 'green', icon: '🤝' },
+          { label: t('owedToMe'), value: book.owed, tone: 'violet', icon: '⏳' },
+        ],
+        tables: [
+          { title: `${t('expense')} (${t('inPeriod')})`, icon: '🧾', head: [t('date'), t('category'), t('account'), t('status'), t('amount')],
+            kinds: ['text', 'text', 'text', 'text', 'money'],
+            rows: exps.map((x) => [fmtDate(x.tx_date, lang), [`${x.category?.icon ?? ''} ${txCategoryLabel(x, lang)}`, x.notes].filter(Boolean).join('\n'), x.account?.name ?? '', st(x.id), Number(x.amount)] as Cell[]),
+            colTones: [null, null, null, null, 'red'], foot: [t('total'), '', '', '', sumOf(exps)] },
+          { title: `${t('repayment')} (${t('inPeriod')})`, icon: '🤝', head: [t('date'), t('whoPaid'), t('account'), t('amount')],
+            kinds: ['text', 'text', 'text', 'money'],
+            rows: reps.map((x) => [fmtDate(x.tx_date, lang), [x.custom_category, x.notes].filter(Boolean).join('\n') || '—', x.account?.name ?? '', Number(x.amount)] as Cell[]),
+            rowTones: reps.map(() => 'green' as const), foot: [t('total'), '', '', sumOf(reps)] },
+        ],
+      }
+    }
+
     if (rep === 'company') {
-      const tx = (must(await txQ().eq('establishment_id', curEst!.id)) as unknown as Tx[]).filter((x) => x.kind !== 'transfer')
+      const tx =(must(await txQ().eq('establishment_id', curEst!.id)) as unknown as Tx[]).filter((x) => x.kind !== 'transfer')
       const by = (k: 'income' | 'expense') => {
         const m = new Map<string, number>()
         tx.filter((x) => x.kind === k).forEach((x) => {
@@ -145,7 +173,7 @@ export default function Reports() {
   const periodText = needsPeriod ? `${fmtDate(range.from, lang)} – ${fmtDate(range.to, lang)}` : fmtDate(new Date(), lang)
   const orgName = needsEst ? estName(curEst) : estName(main) || t('orgName')
   const doc: ReportDoc | null = data ? {
-    org: orgName, title: t(repInfo.k), icon: repInfo.icon, period: periodText,
+    org: orgName, title: rep === 'company' && curEst && !curEst.is_main ? t('ledgerTitle') : t(repInfo.k), icon: repInfo.icon, period: periodText,
     issued: `${t('issued')}: ${fmtDate(new Date(), lang)}`, currency: t('sar'),
     barLabels: [t('income'), t('expense')], ...data,
   } : null

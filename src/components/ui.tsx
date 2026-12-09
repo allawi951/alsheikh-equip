@@ -247,3 +247,35 @@ export function PeriodPicker({ from, to, onChange }: { from: string; to: string;
     </div>
   )
 }
+
+/** Invoice photo/PDF picker: camera or gallery/files, with a small preview. */
+export function FilePick({ file, onChange }: { file: File | null; onChange: (f: File | null) => void }) {
+  const { t } = useI18n()
+  const cam = useRef<HTMLInputElement>(null)
+  const gal = useRef<HTMLInputElement>(null)
+  const [url, setUrl] = useState<string | null>(null)
+  useEffect(() => {
+    if (!file || !file.type.startsWith('image/')) { setUrl(null); return }
+    const u = URL.createObjectURL(file); setUrl(u)
+    return () => URL.revokeObjectURL(u)
+  }, [file])
+  const pick = (e: { target: HTMLInputElement }) => { onChange(e.target.files?.[0] ?? null); e.target.value = '' }
+  return (
+    <div>
+      <input ref={cam} type="file" accept="image/*" capture="environment" className="hidden" onChange={pick} />
+      <input ref={gal} type="file" accept="image/*,application/pdf" className="hidden" onChange={pick} />
+      {file ? (
+        <div className="flex items-center gap-3">
+          {url ? <img src={url} className="w-20 h-20 object-cover rounded-xl border" alt="" /> : <span className="text-4xl">📄</span>}
+          <div className="min-w-0 flex-1 text-sm text-stone-600 truncate">{file.name}</div>
+          <Button type="button" variant="light" onClick={() => onChange(null)}>{t('removePhoto')}</Button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-2">
+          <Button type="button" variant="light" onClick={() => cam.current?.click()}>📷 {t('camera')}</Button>
+          <Button type="button" variant="light" onClick={() => gal.current?.click()}>🖼️ {t('gallery')}</Button>
+        </div>
+      )}
+    </div>
+  )
+}

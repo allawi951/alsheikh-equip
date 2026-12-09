@@ -32,3 +32,10 @@ export async function openInvoice(path: string) {
   if (w) w.location.href = data.signedUrl
   else window.location.href = data.signedUrl
 }
+
+/** Short-lived link to view an invoice photo or PDF. */
+export async function invoiceUrl(path: string) {
+  const { data, error } = await supabase.storage.from('invoices').createSignedUrl(path, 600)
+  if (error || !data) throw error ?? new Error('no url')
+  return data.signedUrl
+}

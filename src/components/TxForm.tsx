@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
 import { locName, useI18n } from '../lib/i18n'
@@ -6,7 +6,7 @@ import { errText, isOtherCategory, loadCategories, loadEquipment, loadEstablishm
 import { uploadInvoice } from '../lib/upload'
 import { ymd } from '../lib/format'
 import type { Account, Category, Customer, Equipment, Establishment } from '../lib/types'
-import { Button, Choice, Field, Input, NumInput, Select, Sheet, TextArea, toast } from './ui'
+import { Button, Choice, FilePick, Field, Input, NumInput, Select, Sheet, TextArea, toast } from './ui'
 
 export interface TxPreset {
   kind: 'income' | 'expense' | 'transfer'
@@ -19,6 +19,8 @@ export interface TxPreset {
 }
 
 const accIcon = { cash: '💵', card: '💳', bank: '🏦' } as const
+/** Income category used for repayments from the father's establishment. */
+export const isRepayment = (c: { name_en: string } | null | undefined) => c?.name_en === 'Repayment'
 
 /** One form for income, expense and transfers. Used by owner and worker. */
 export function TxSheet({ preset, onClose, onSaved }: { preset: TxPreset | null; onClose: () => void; onSaved?: () => void }) {
@@ -42,7 +44,6 @@ export function TxSheet({ preset, onClose, onSaved }: { preset: TxPreset | null;
   const [notes, setNotes] = useState('')
   const [file, setFile] = useState<File | null>(null)
   const [busy, setBusy] = useState(false)
-  const fileRef = useRef<HTMLInputElement>(null)
   const isOwner = profile?.role === 'owner'
 
   useEffect(() => {
@@ -65,25 +66,41 @@ export function TxSheet({ preset, onClose, onSaved }: { preset: TxPreset | null;
       // bookings and machine expenses always belong to the main establishment
       const chosen = preset.booking_id || preset.equipment_id ? main : es.find((x) => x.id === preset.establishment_id)?.id ?? es.find((x) => x.id === lastEst)?.id ?? main
       setEst(chosen)
-      const mine = a.filter((x) => x.establishment_id === chosen)
+      const isMain = chosen === main
+      if (!isMain && preset.kind === 'transfer') setKind('expense')
+      // the father's establishment is paid from my own accounts, so all of them are offered there
+      const mine = isMain ? a.filter((x) => x.establishment_id === chosen) : sortMainFirst(a, main)
       setAcc(mine.find((x) => x.id === last)?.id ?? mine[0]?.id ?? '')
+      if (!isMain && preset.kind === 'income') setCat(c.find(isRepayment)?.id ?? '')
     })
   }, [preset])
 
+  const mainId = ests.find((x) => x.is_main)?.id ?? ''
+  const isMainEst = !ests.length || est === mainId
   function pickEst(id: string) {
     setEst(id)
-    setAcc(accs.find((x) => x.establishment_id === id)?.id ?? '')
     setToAcc('')
-    if (!ests.find((x) => x.id === id)?.is_main) setEq('')
+    if (id === mainId) {
+      setAcc(accs.find((x) => x.establishment_id === id)?.id ?? '')
+      if (isRepayment(cats.find((c) => c.id === cat))) setCat('')
+    } else {
+      setEq(''); setCust('')
+      if (kind === 'transfer') setKind('expense')
+      setAcc(sortMainFirst(accs, mainId)[0]?.id ?? '')
+      setCat(kind === 'income' ? cats.find(isRepayment)?.id ?? '' : '')
+    }
   }
-  const estAccs = useMemo(() => accs.filter((a) => a.establishment_id === est), [accs, est])
-  const isMainEst = !!ests.find((x) => x.id === est)?.is_main
+  function pickKind(k: TxPreset['kind']) {
+    setKind(k)
+    setCat(!isMainEst && k === 'income' ? cats.find(isRepayment)?.id ?? '' : '')
+  }
+  const estAccs = useMemo(() => (isMainEst ? accs.filter((a) => a.establishment_id === est) : sortMainFirst(accs, mainId)), [accs, est, isMainEst, mainId])
   const estLabel = (e: Establishment | undefined) => (e ? (e.is_main ? t('myEst') : e.name) : '')
   const selectedCat = cats.find((c) => c.id === cat)
-  const needsCustom = kind !== 'transfer' && isOtherCategory(selectedCat)
+  const repay = !isMainEst && kind === 'income'
+  const needsCustom = kind !== 'transfer' && !repay && isOtherCategory(selectedCat)
 
-  const kindCats = useMemo(() => cats.filter((c) => c.kind === kind), [cats, kind])
-  const preview = useMemo(() => (file ? URL.createObjectURL(file) : null), [file])
+  const kindCats = useMemo(() => cats.filter((c) => c.kind === kind && !isRepayment(c)), [cats, kind])
 
   async function save() {
     const amt = Number(amount)
@@ -92,6 +109,7 @@ export function TxSheet({ preset, onClose, onSaved }: { preset: TxPreset | null;
     if (kind !== 'transfer' && !cat) return toast(t('chooseCategory'), true)
     if (kind === 'transfer' && (!toAcc || toAcc === acc)) return toast(t('chooseAccount'), true)
     if (needsCustom && !custom.trim()) return toast(t('otherRequired'), true)
+    if (repay && !custom.trim()) return toast(t('whoPaid') + '?', true)
     setBusy(true)
     try {
       const invoice_path = file && profile ? await uploadInvoice(file, profile.id) : null
@@ -100,7 +118,8 @@ export function TxSheet({ preset, onClose, onSaved }: { preset: TxPreset | null;
         to_account_id: kind === 'transfer' ? toAcc : null,
         category_id: kind === 'transfer' ? null : cat,
         equipment_id: kind === 'transfer' || !isMainEst ? null : eq || null,
-        custom_category: needsCustom ? custom.trim() : null,
+        custom_category: needsCustom || repay ? custom.trim() : null,
+        establishment_id: kind === 'transfer' ? null : est || null,
         customer_id: kind === 'income' ? cust || null : null,
         booking_id: preset?.booking_id ?? null,
         notes: notes || null, invoice_path,
@@ -116,18 +135,26 @@ export function TxSheet({ preset, onClose, onSaved }: { preset: TxPreset | null;
     }
   }
 
-  const title = kind === 'income' ? t('newIncome') : kind === 'expense' ? t('newExpense') : t('newTransfer')
+  const title = repay ? t('newRepayment') : kind === 'income' ? t('newIncome') : kind === 'expense' ? (isMainEst ? t('newExpense') : t('fatherExpense')) : t('newTransfer')
   const tone = kind === 'income' ? 'green' : kind === 'expense' ? 'red' : 'primary'
+  const fatherName = ests.find((x) => x.id === est)?.name ?? ''
 
   return (
     <Sheet open={!!preset} onClose={onClose} title={title} footer={<Button big variant={tone} disabled={busy} onClick={save}>{busy ? '…' : `✓ ${t('save')}`}</Button>}>
       {isOwner && !preset?.booking_id && (
         <div className="mb-4">
-          <Choice value={kind} onChange={(k) => { setKind(k); setCat('') }} options={[
-            { v: 'income', label: `➕ ${t('income')}`, cls: 'border-emerald-600 bg-emerald-50 text-emerald-800' },
-            { v: 'expense', label: `➖ ${t('expense')}`, cls: 'border-rose-600 bg-rose-50 text-rose-800' },
-            { v: 'transfer', label: `🔁 ${t('transfer')}` },
-          ]} />
+          {isMainEst ? (
+            <Choice value={kind} onChange={pickKind} options={[
+              { v: 'income', label: `➕ ${t('income')}`, cls: 'border-emerald-600 bg-emerald-50 text-emerald-800' },
+              { v: 'expense', label: `➖ ${t('expense')}`, cls: 'border-rose-600 bg-rose-50 text-rose-800' },
+              { v: 'transfer', label: `🔁 ${t('transfer')}` },
+            ]} />
+          ) : (
+            <Choice value={kind} onChange={pickKind} cols={2} options={[
+              { v: 'expense', label: `➖ ${t('expense')}`, cls: 'border-rose-600 bg-rose-50 text-rose-800' },
+              { v: 'income', label: `🤝 ${t('repayment')}`, cls: 'border-emerald-600 bg-emerald-50 text-emerald-800' },
+            ]} />
+          )}
         </div>
       )}
 
@@ -144,7 +171,24 @@ export function TxSheet({ preset, onClose, onSaved }: { preset: TxPreset | null;
         <NumInput autoFocus value={amount} onChange={setAmount} placeholder="0" className="!text-3xl !py-4 font-extrabold" />
       </Field>
 
-      {kind !== 'transfer' && (
+      {!isMainEst && (
+        <div className="-mt-2 mb-4 rounded-xl bg-violet-50 border border-violet-200 p-3 text-sm text-violet-900 font-bold">
+          {repay ? `🤝 ${t('repayHint').replace('{x}', fatherName)}` : `👴 ${t('fatherExpHint').replace('{x}', fatherName)}`}
+        </div>
+      )}
+
+      {repay && (
+        <Field label={t('whoPaid')}>
+          <div className="flex flex-wrap gap-2 mb-2">
+            {[t('payerFather'), t('payerBrother')].map((n) => (
+              <button type="button" key={n} onClick={() => setCustom(n)} className={`rounded-full border-2 px-4 py-2 font-bold ${custom === n ? 'border-emerald-600 bg-emerald-50 text-emerald-800' : 'border-stone-200 bg-white'}`}>{n}</button>
+            ))}
+          </div>
+          <Input value={custom} onChange={(e) => setCustom(e.target.value)} placeholder={t('whoPaidPh')} />
+        </Field>
+      )}
+
+      {kind !== 'transfer' && !repay && (
         <Field label={t('category')}>
           <div className="grid grid-cols-3 gap-2">
             {kindCats.map((c) => (
@@ -164,12 +208,13 @@ export function TxSheet({ preset, onClose, onSaved }: { preset: TxPreset | null;
         </Field>
       )}
 
-      <Field label={kind === 'transfer' ? t('fromAccount') : t('account')}>
+      <Field label={kind === 'transfer' ? t('fromAccount') : repay ? t('receivedIn') : !isMainEst ? t('paidFrom') : t('account')}>
         <div className="grid grid-cols-2 gap-2">
           {estAccs.map((a) => (
             <button type="button" key={a.id} onClick={() => setAcc(a.id)}
               className={`rounded-xl p-3 border-2 font-bold text-start ${acc === a.id ? 'border-brand-600 bg-brand-50' : 'border-stone-200 bg-white'}`}>
               {accIcon[a.type]} {a.name}
+              {!isMainEst && a.establishment_id !== mainId && <div className="text-xs text-violet-700">{estLabel(ests.find((e) => e.id === a.establishment_id))}</div>}
             </button>
           ))}
         </div>
@@ -198,7 +243,7 @@ export function TxSheet({ preset, onClose, onSaved }: { preset: TxPreset | null;
         </Field>
       )}
 
-      {kind === 'income' && !preset?.booking_id && (
+      {kind === 'income' && !preset?.booking_id && isMainEst && (
         <Field label={`${t('customer')} (${t('optional')})`}>
           <Select value={cust} onChange={(e) => setCust(e.target.value)}>
             <option value="">{t('noCustomer')}</option>
@@ -209,16 +254,7 @@ export function TxSheet({ preset, onClose, onSaved }: { preset: TxPreset | null;
 
       {kind !== 'transfer' && (
         <Field label={`${t('invoicePhoto')} (${t('optional')})`}>
-          <input ref={fileRef} type="file" accept="image/*,application/pdf" capture="environment" className="hidden"
-            onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
-          {file ? (
-            <div className="flex items-center gap-3">
-              {preview && file.type.startsWith('image/') ? <img src={preview} className="w-20 h-20 object-cover rounded-xl border" alt="" /> : <span className="text-3xl">📄</span>}
-              <Button type="button" variant="light" onClick={() => { setFile(null); if (fileRef.current) fileRef.current.value = '' }}>{t('removePhoto')}</Button>
-            </div>
-          ) : (
-            <Button type="button" variant="light" className="w-full" onClick={() => fileRef.current?.click()}>{t('takePhoto')}</Button>
-          )}
+          <FilePick file={file} onChange={setFile} />
         </Field>
       )}
 
@@ -229,4 +265,9 @@ export function TxSheet({ preset, onClose, onSaved }: { preset: TxPreset | null;
 
     </Sheet>
   )
+}
+
+/** Main-establishment accounts first (cash, card, bank), then the others. */
+function sortMainFirst(a: Account[], mainId: string) {
+  return [...a].sort((x, y) => Number(x.establishment_id !== mainId) - Number(y.establishment_id !== mainId))
 }

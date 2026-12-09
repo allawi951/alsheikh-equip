@@ -161,3 +161,22 @@ export async function saveMsgSettings(v: MsgSettings) {
   must(await supabase.from('app_settings').upsert({ key: 'customer_msg', value: v, updated_at: new Date().toISOString() }))
   msgCache = Promise.resolve(v)
 }
+
+export type Settle = 'settled' | 'partial' | 'open'
+/**
+ * Father's-establishment ledger: expenses I paid for them, repayments they made back.
+ * Repayments close the oldest expenses first.
+ */
+export function ledger(txs: { id: string; kind: string; amount: number; tx_date: string; created_at?: string }[]) {
+  const exps = txs.filter((x) => x.kind === 'expense').sort((a, b) => (a.tx_date + (a.created_at ?? '')).localeCompare(b.tx_date + (b.created_at ?? '')))
+  const spent = exps.reduce((s, x) => s + Number(x.amount), 0)
+  const repaid = txs.filter((x) => x.kind === 'income').reduce((s, x) => s + Number(x.amount), 0)
+  let pool = repaid
+  const status = new Map<string, Settle>()
+  for (const e of exps) {
+    const a = Number(e.amount)
+    status.set(e.id, pool >= a - 0.009 ? 'settled' : pool > 0.009 ? 'partial' : 'open')
+    pool = Math.max(0, pool - a)
+  }
+  return { spent, repaid, owed: Math.round((spent - repaid) * 100) / 100, status }
+}

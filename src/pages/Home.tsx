@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useI18n } from '../lib/i18n'
-import { BOOKING_SELECT, loadEstablishments, loadOpenBookings, must, useLoad } from '../lib/data'
+import { BOOKING_SELECT, ledger, loadEstablishments, loadOpenBookings, must, useLoad } from '../lib/data'
 import { addDays, fmtDate, monthRange, qtyFmt, startOfDay, ymd } from '../lib/format'
 import type { Booking, Equipment, Item } from '../lib/types'
 import { Button, Card, Empty, Loading, Money, Stat } from '../components/ui'
@@ -32,12 +32,11 @@ export default function Home() {
     const list = all.filter((x) => x.establishment_id === mainId)
     const sum = (k: string, pred: (d: string) => boolean = () => true) =>
       list.filter((x) => x.kind === k && pred(x.tx_date)).reduce((s, x) => s + Number(x.amount), 0)
-    const others = ests.filter((e) => !e.is_main).map((e) => {
-      const mine = all.filter((x) => x.establishment_id === e.id)
-      const inc = mine.filter((x) => x.kind === 'income').reduce((s, x) => s + Number(x.amount), 0)
-      const exp = mine.filter((x) => x.kind === 'expense').reduce((s, x) => s + Number(x.amount), 0)
-      return { ...e, inc, exp }
-    })
+    const others = await Promise.all(ests.filter((e) => !e.is_main).map(async (e) => {
+      const exp = all.filter((x) => x.establishment_id === e.id && x.kind === 'expense').reduce((s, x) => s + Number(x.amount), 0)
+      const book = ledger(must(await supabase.from('transactions').select('id, kind, amount, tx_date, created_at').eq('establishment_id', e.id).neq('kind', 'transfer')) as { id: string; kind: string; amount: number; tx_date: string; created_at: string }[])
+      return { ...e, exp, owed: book.owed }
+    }))
     const td = ymd()
     const now = new Date()
     const bk = must(bookings) as Booking[]
@@ -102,11 +101,10 @@ export default function Home() {
       {data.others.map((e) => (
         <Link key={e.id} to={`/finance?est=${e.id}`}>
           <Card className="mb-4 !bg-violet-50 !border-violet-200">
-            <div className="font-extrabold text-violet-800 mb-2">👴 {e.name} — {t('thisMonth')}</div>
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div><div className="text-xs text-stone-500 font-bold">{t('income')}</div><div className="font-extrabold text-emerald-700"><Money v={e.inc} /></div></div>
-              <div><div className="text-xs text-stone-500 font-bold">{t('expense')}</div><div className="font-extrabold text-rose-700"><Money v={e.exp} /></div></div>
-              <div><div className="text-xs text-stone-500 font-bold">{t('net')}</div><div className={`font-extrabold ${e.inc - e.exp < 0 ? 'text-rose-700' : 'text-violet-800'}`}><Money v={e.inc - e.exp} /></div></div>
+            <div className="font-extrabold text-violet-800 mb-2">👴 {e.name}</div>
+            <div className="grid grid-cols-2 gap-2 text-center">
+              <div><div className="text-xs text-stone-500 font-bold">{t('expenseMonth')}</div><div className="font-extrabold text-rose-700"><Money v={e.exp} /></div></div>
+              <div><div className="text-xs text-stone-500 font-bold">⏳ {t('owedToMe')}</div><div className="font-extrabold text-violet-800 text-xl"><Money v={e.owed} /></div></div>
             </div>
           </Card>
         </Link>

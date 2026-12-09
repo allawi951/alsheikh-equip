@@ -9,6 +9,9 @@ import type { Account, Booking, BookingStatus, Customer, Equipment, PricingType,
 import { Badge, Button, Card, Choice, Empty, Field, Input, Loading, Money, NumInput, PageTitle, Select, Sheet, TextArea, toast } from '../components/ui'
 import { TxSheet, type TxPreset } from '../components/TxForm'
 import { BookingsTable } from './BookingsTable'
+import { invoiceHtml, invoiceNo, invoicePdf, loadBookingPayments, ORG_NAME, shareOrDownload } from '../lib/invoice'
+import { TxList, TX_SELECT } from '../components/TxList'
+import type { Tx } from '../lib/types'
 
 export { BOOKING_SELECT }
 
@@ -371,6 +374,7 @@ export function BookingWhatsApp({ b, paid }: { b: Booking; paid: number }) {
   const [adding, setAdding] = useState<{ bank: string; iban: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<MsgSettings>(DEFAULT_MSG)
+  const [preview, setPreview] = useState<string | null>(null)
   useEffect(() => { loadMsgSettings().then(setMsg).catch(() => {}) }, [])
 
   async function load(selectId?: string) {
@@ -407,6 +411,17 @@ export function BookingWhatsApp({ b, paid }: { b: Booking; paid: number }) {
   }
 
   const chosen = ibans.filter((a) => sel.includes(a.id))
+  async function sendInvoice() {
+    setBusy(true)
+    try {
+      const f = await invoicePdf(b, paid, chosen)
+      const r = await shareOrDownload(f, `${invoiceNo(b)} — ${ORG_NAME}`)
+      if (r === 'downloaded') toast(t('invoiceDownloaded'))
+    } catch (e) { toast(errText(e, t), true) } finally { setBusy(false) }
+  }
+  async function showPreview() {
+    try { setPreview(invoiceHtml(b, paid, await loadBookingPayments(b.id), chosen)) } catch (e) { toast(errText(e, t), true) }
+  }
   const cls = 'flex items-center justify-center gap-3 rounded-2xl py-4 px-3 text-lg font-extrabold text-white shadow-sm active:opacity-80'
   return (
     <div>
@@ -453,7 +468,23 @@ export function BookingWhatsApp({ b, paid }: { b: Booking; paid: number }) {
         <a className={`${cls} bg-emerald-700`} href={waLink(b.customer?.phone, customerMessage(b, paid, chosen, msg))} target="_blank" rel="noreferrer">
           <span className="text-3xl">👤</span><span>{t('sendCustomer')}{b.customer?.name ? ` — ${b.customer.name}` : ''}</span>
         </a>
+
+        {isOwner && Number(b.total) > 0 && (
+          <div className="grid grid-cols-[1fr_auto] gap-2">
+            <button type="button" disabled={busy} onClick={sendInvoice} className={`${cls} bg-sky-700 disabled:opacity-60`}>
+              <span className="text-3xl">📄</span><span>{busy ? '…' : t('invoicePdf')}</span>
+            </button>
+            <button type="button" onClick={showPreview} className="rounded-2xl px-4 border-2 border-sky-700 text-sky-800 font-extrabold">👁️ {t('preview')}</button>
+          </div>
+        )}
+        {isOwner && Number(b.total) > 0 && <div className="text-sm text-stone-500 -mt-1">{t('invoiceHint')}</div>}
       </div>
+      <Sheet open={!!preview} onClose={() => setPreview(null)} title={`📄 ${invoiceNo(b)}`}>
+        <div className="overflow-hidden rounded-xl border bg-white" style={{ height: 1123 * 0.44 }}>
+          <div style={{ transform: 'scale(0.44)', transformOrigin: 'top right', width: 794 }} dangerouslySetInnerHTML={{ __html: preview ?? '' }} />
+        </div>
+        <Button big className="w-full mt-3" disabled={busy} onClick={sendInvoice}>📤 {t('invoicePdf')}</Button>
+      </Sheet>
     </div>
   )
 }
@@ -463,12 +494,15 @@ export function BookingDetail({ b, onClose, onChanged, onEdit }: { b: Booking | 
   const [paid, setPaid] = useState(0)
   const [tx, setTx] = useState<TxPreset | null>(null)
   const [rentCat, setRentCat] = useState<string | null>(null)
+  const [pays, setPays] = useState<Tx[]>([])
+  const [tick, setTick] = useState(0)
 
   useEffect(() => {
     if (!b) return
     loadBookingPaid(b).then(setPaid).catch(() => setPaid(0))
+    supabase.from('transactions').select(TX_SELECT).eq('booking_id', b.id).order('tx_date', { ascending: false }).then(({ data }) => setPays((data ?? []) as Tx[]))
     loadCategories().then((c) => setRentCat(c.find((x) => x.name_en === 'Equipment rent')?.id ?? null))
-  }, [b, tx])
+  }, [b, tx, tick])
 
   if (!b) return null
   const remaining = Math.max(0, Number(b.total) - paid)
@@ -521,6 +555,12 @@ export function BookingDetail({ b, onClose, onChanged, onEdit }: { b: Booking | 
           {b.status !== 'cancelled' && b.status !== 'done' && <Button variant="light" onClick={() => setStatus('cancelled')}>🚫 {t('cancelBooking')}</Button>}
           {b.status === 'cancelled' && <Button variant="red" onClick={remove}>🗑️ {t('delete')}</Button>}
         </div>
+        {pays.length > 0 && (
+          <div className="mt-5">
+            <div className="font-bold text-stone-500 mb-2">🧾 {t('bookingPayments')}</div>
+            <TxList items={pays} onChanged={() => { setTick((x) => x + 1); onChanged() }} />
+          </div>
+        )}
         {b.status !== 'cancelled' && <div className="mt-5"><BookingWhatsApp b={b} paid={paid} /></div>}
       </Sheet>
       <TxSheet preset={tx} onClose={() => setTx(null)} onSaved={onChanged} />
