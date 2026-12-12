@@ -7,19 +7,29 @@ import type { Account, Booking } from './types'
 export const ORG_NAME = 'مؤسسة أحمد إبراهيم الشيخ علي'
 const UNIT: Record<string, string> = { hour: 'ساعة', day: 'يوم', trip: 'رحلة' }
 
-type Pay = { tx_date: string; amount: number; account: { name: string } | null }
+type Pay = { tx_date: string; amount: number; created_at?: string; account: { name: string } | null }
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!)
 const sar = (n: number) => `<span dir="ltr" style="unicode-bidi:isolate">${money(n)}</span> ر.س`
 
-export async function loadBookingPayments(id: string) {
-  return must(await supabase.from('transactions').select('tx_date, amount, account:accounts!transactions_account_id_fkey(name)')
-    .eq('booking_id', id).eq('kind', 'income').order('tx_date')) as unknown as Pay[]
+/** Payments linked to the booking (all its machines); one payment split over machines shows as one line. */
+export async function loadBookingPayments(b: Booking) {
+  const ids = (b.items ?? [b]).map((r) => r.id)
+  const r = must(await supabase.from('transactions').select('tx_date, amount, created_at, account:accounts!transactions_account_id_fkey(name)')
+    .in('booking_id', ids).eq('kind', 'income').order('tx_date').order('created_at')) as unknown as Pay[]
+  const out = new Map<string, Pay>()
+  for (const p of r) {
+    const k = `${p.tx_date}|${p.account?.name ?? ''}|${(p.created_at ?? '').slice(0, 19)}`
+    const cur = out.get(k)
+    out.set(k, cur ? { ...cur, amount: Number(cur.amount) + Number(p.amount) } : p)
+  }
+  return [...out.values()]
 }
 
 export function invoiceNo(b: Booking) { return `INV-${b.invoice_no ?? b.id.slice(0, 6).toUpperCase()}` }
 
 export function invoiceHtml(b: Booking, paid: number, pays: Pay[], ibans: Account[]) {
+  const lines = (b.items ?? [b]).filter((r) => r.status !== 'cancelled' || b.status === 'cancelled')
   const total = Number(b.total)
   const remaining = Math.max(0, total - paid)
   const linked = pays.reduce((s, p) => s + Number(p.amount), 0)
@@ -65,13 +75,13 @@ export function invoiceHtml(b: Booking, paid: number, pays: Pay[], ibans: Accoun
     <thead><tr>
       <th style="${th}">الخدمة</th><th style="${th}">الوحدة</th><th style="${th}">الكمية</th><th style="${th}">سعر الوحدة</th><th style="${th}">الإجمالي</th>
     </tr></thead>
-    <tbody><tr>
-      <td style="${td}font-weight:800">تأجير ${esc(b.equipment?.name ?? 'معدة')}</td>
-      <td style="${td}">${UNIT[b.pricing_type] ?? ''}</td>
-      <td style="${td}" dir="ltr">${esc(b.qty)}</td>
-      <td style="${td}">${sar(Number(b.rate))}</td>
-      <td style="${td}font-weight:800">${sar(total)}</td>
-    </tr></tbody>
+    <tbody>${lines.map((r) => `<tr>
+      <td style="${td}font-weight:800">تأجير ${esc(r.equipment?.name ?? 'معدة')}</td>
+      <td style="${td}">${UNIT[r.pricing_type] ?? ''}</td>
+      <td style="${td}" dir="ltr">${esc(r.qty)}</td>
+      <td style="${td}">${sar(Number(r.rate))}</td>
+      <td style="${td}font-weight:800">${sar(Number(r.total))}</td>
+    </tr>`).join('')}${lines.length > 1 ? `<tr style="background:#fafaf9"><td colspan="4" style="${td}font-weight:900">الإجمالي</td><td style="${td}font-weight:900">${sar(total)}</td></tr>` : ''}</tbody>
   </table>
 
   <div style="display:flex;gap:20px;margin-top:22px;align-items:flex-start">
@@ -103,7 +113,7 @@ export function invoiceHtml(b: Booking, paid: number, pays: Pay[], ibans: Accoun
 }
 
 export async function invoicePdf(b: Booking, paid: number, ibans: Account[]) {
-  const pays = await loadBookingPayments(b.id)
+  const pays = await loadBookingPayments(b)
   const [{ default: html2canvas }, { jsPDF }] = await Promise.all([import('html2canvas-pro'), import('jspdf')])
   const host = document.createElement('div')
   host.style.cssText = 'position:fixed;left:-10000px;top:0;z-index:-1'

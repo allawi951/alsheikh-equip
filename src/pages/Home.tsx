@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useI18n } from '../lib/i18n'
-import { BOOKING_SELECT, ledger, loadEstablishments, loadOpenBookings, must, useLoad } from '../lib/data'
+import { BOOKING_SELECT, ledger, loadEstablishments, loadOpenBookings, mergeGroups, must, useLoad } from '../lib/data'
 import { addDays, fmtDate, monthRange, qtyFmt, startOfDay, ymd } from '../lib/format'
 import type { Booking, Equipment, Item } from '../lib/types'
 import { Button, Card, Empty, Loading, Money, Stat } from '../components/ui'
@@ -46,7 +46,7 @@ export default function Home() {
     const open = owed
     return {
       incToday: sum('income', (d) => d === td), inc: sum('income'), exp: sum('expense'),
-      bookings: bk, eqTotal: eq.length, eqFree: eq.filter((e) => e.status === 'available' && !busy.has(e.id)).length,
+      bookings: mergeGroups(bk), eqTotal: eq.length, eqFree: eq.filter((e) => e.status === 'available' && !busy.has(e.id)).length,
       maint: eq.filter((e) => e.status === 'maintenance'), low, open, others,
     }
   })

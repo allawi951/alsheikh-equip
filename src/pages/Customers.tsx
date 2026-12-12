@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { useI18n } from '../lib/i18n'
-import { errText, must, useLoad } from '../lib/data'
+import { errText, mergeGroups, must, useLoad } from '../lib/data'
 import type { Booking, Customer, Tx } from '../lib/types'
 import { Button, Card, Choice, Empty, Field, Input, Loading, Money, PageTitle, Sheet, TextArea, toast } from '../components/ui'
 import { TxList, TX_SELECT } from '../components/TxList'
@@ -107,7 +107,7 @@ function CustomerSheet({ c, onClose, onEdit, onChanged }: { c: Row | null; onClo
         <Button big variant="green" className="w-full mb-4" onClick={() => setTx({ kind: 'income', customer_id: c.id, amount: due > 0 ? due : undefined })}>💵 {t('receivePayment')}</Button>
         <div className="mb-3"><Choice value={tab} onChange={setTab} cols={2} options={[{ v: 'bookings', label: t('bookings') }, { v: 'money', label: t('movements') }]} /></div>
         {!data ? <Loading /> : tab === 'bookings'
-          ? (data.bookings.length ? <div className="space-y-2">{data.bookings.map((b) => <BookingCard key={b.id} b={b} />)}</div> : <Empty />)
+          ? (data.bookings.length ? <div className="space-y-2">{mergeGroups(data.bookings).map((b) => <BookingCard key={b.id} b={b} />)}</div> : <Empty />)
           : <TxList items={data.txs} onChanged={() => { setData(null); onChanged() }} />}
       </Sheet>
       <TxSheet preset={tx} onClose={() => setTx(null)} onSaved={onChanged} />

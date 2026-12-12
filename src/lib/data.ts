@@ -85,7 +85,19 @@ export function allocatePayments(bookings: Booking[], pays: Pay[]) {
     else if (p.customer_id && !p.booking_id) pool.set(p.customer_id, (pool.get(p.customer_id) ?? 0) + Number(p.amount))
   }
   for (const b of bookings) {
-    const over = (paid.get(b.id) ?? 0) - Number(b.total)
+    let over = (paid.get(b.id) ?? 0) - Number(b.total)
+    if (over <= 0) continue
+    // a payment on one machine of a multi-machine booking covers its other machines first
+    if (b.group_id) {
+      for (const sib of bookings) {
+        if (over <= 0.0001) break
+        if (sib.id === b.id || sib.group_id !== b.group_id) continue
+        const room = Number(sib.total) - (paid.get(sib.id) ?? 0)
+        if (room <= 0) continue
+        const take = Math.min(room, over)
+        paid.set(sib.id, (paid.get(sib.id) ?? 0) + take); paid.set(b.id, (paid.get(b.id) ?? 0) - take); over -= take
+      }
+    }
     if (over > 0 && b.customer_id) { paid.set(b.id, Number(b.total)); pool.set(b.customer_id, (pool.get(b.customer_id) ?? 0) + over) }
   }
   for (const b of [...bookings].sort((x, y) => x.start_at.localeCompare(y.start_at))) {
@@ -99,7 +111,44 @@ export function allocatePayments(bookings: Booking[], pays: Pay[]) {
 
 export interface OpenBooking { b: Booking; paid: number; remaining: number }
 
-/** Bookings that still have money owed on them, oldest first. */
+const statusRank = { in_progress: 0, booked: 1, done: 2, cancelled: 3 } as const
+const byOrder = (a: Booking, b: Booking) => (a.invoice_no ?? 0) - (b.invoice_no ?? 0) || a.start_at.localeCompare(b.start_at)
+
+/** One display booking for the machine rows of a multi-machine booking: machines joined, totals summed. */
+export function mergeGroup(rows: Booking[]): Booking {
+  if (rows.length <= 1) return rows[0]
+  const items = [...rows].sort(byOrder)
+  const live = items.filter((r) => r.status !== 'cancelled')
+  const use = live.length ? live : items
+  const status = [...use].sort((a, b) => statusRank[a.status] - statusRank[b.status])[0].status
+  return {
+    ...items[0], status, items,
+    total: use.reduce((s, r) => s + Number(r.total), 0),
+    start_at: items.map((r) => r.start_at).sort()[0], end_at: items.map((r) => r.end_at).sort().reverse()[0],
+    equipment: { name: items.map((r) => r.equipment?.name ?? '').join(' + ') },
+  }
+}
+/** Collapse multi-machine bookings in a list, keeping the order of their first row. */
+export function mergeGroups(list: Booking[]): Booking[] {
+  const groups = new Map<string, Booking[]>()
+  for (const b of list) { const k = b.group_id ?? b.id; groups.set(k, [...(groups.get(k) ?? []), b]) }
+  const seen = new Set<string>()
+  const out: Booking[] = []
+  for (const b of list) {
+    const k = b.group_id ?? b.id
+    if (seen.has(k)) continue
+    seen.add(k); out.push(mergeGroup(groups.get(k)!))
+  }
+  return out
+}
+/** All machine rows of the booking b belongs to (fresh from the database). */
+export async function loadGroup(b: Booking): Promise<Booking[]> {
+  const q = supabase.from('bookings').select(BOOKING_SELECT)
+  const rows = must(await (b.group_id ? q.eq('group_id', b.group_id) : q.eq('id', b.id))) as Booking[]
+  return (rows.length ? rows : [b]).sort(byOrder)
+}
+
+/** Bookings that still have money owed on them, oldest first (multi-machine bookings as one). */
 export async function loadOpenBookings(): Promise<OpenBooking[]> {
   const [bk, tx] = await Promise.all([
     supabase.from('bookings').select(BOOKING_SELECT).neq('status', 'cancelled').gt('total', 0).order('start_at'),
@@ -107,24 +156,48 @@ export async function loadOpenBookings(): Promise<OpenBooking[]> {
   ])
   const bookings = must(bk) as Booking[]
   const paid = allocatePayments(bookings, must(tx) as Pay[])
-  return bookings
-    .map((b) => { const p = paid.get(b.id) ?? 0; return { b, paid: p, remaining: Math.round((Number(b.total) - p) * 100) / 100 } })
+  return mergeGroups(bookings)
+    .map((b) => {
+      const rows = b.items ?? [b]
+      const p = rows.reduce((s, r) => s + (paid.get(r.id) ?? 0), 0)
+      return { b, paid: p, remaining: Math.round((Number(b.total) - p) * 100) / 100 }
+    })
     .filter((x) => x.remaining > 0.009)
 }
 
-/** Paid amount for one booking, using the same allocation as loadOpenBookings. */
-export async function loadBookingPaid(b: Booking) {
-  if (!b.customer_id) {
-    const r = must(await supabase.from('transactions').select('amount').eq('booking_id', b.id).eq('kind', 'income')) as { amount: number }[]
-    return r.reduce((s, x) => s + Number(x.amount), 0)
+/** Paid amount per machine row of a booking, using the same allocation as loadOpenBookings. */
+export async function loadGroupPaidMap(rows: Booking[]): Promise<Map<string, number>> {
+  const ids = rows.map((r) => r.id)
+  const cust = rows[0]?.customer_id
+  if (!cust) {
+    const r = must(await supabase.from('transactions').select('amount, booking_id, customer_id').in('booking_id', ids).eq('kind', 'income')) as Pay[]
+    return allocatePayments(rows, r)
   }
   const [bk, tx] = await Promise.all([
-    supabase.from('bookings').select('id, customer_id, total, start_at').eq('customer_id', b.customer_id).neq('status', 'cancelled'),
-    supabase.from('transactions').select('amount, booking_id, customer_id').eq('kind', 'income').or(`customer_id.eq.${b.customer_id},booking_id.eq.${b.id}`),
+    supabase.from('bookings').select('id, customer_id, total, start_at, group_id').eq('customer_id', cust).neq('status', 'cancelled'),
+    supabase.from('transactions').select('amount, booking_id, customer_id').eq('kind', 'income').or(`customer_id.eq.${cust},booking_id.in.(${ids.join(',')})`),
   ])
   const list = must(bk) as Booking[]
-  if (!list.some((x) => x.id === b.id)) list.push(b)
-  return allocatePayments(list, must(tx) as Pay[]).get(b.id) ?? 0
+  for (const r of rows) if (!list.some((x) => x.id === r.id)) list.push(r)
+  return allocatePayments(list, must(tx) as Pay[])
+}
+export async function loadGroupPaid(rows: Booking[]) {
+  const m = await loadGroupPaidMap(rows)
+  return rows.reduce((s, r) => s + (m.get(r.id) ?? 0), 0)
+}
+export const loadBookingPaid = (b: Booking) => loadGroupPaid([b])
+
+export interface SplitPart { booking_id: string; equipment_id: string; remaining: number }
+/** Split one payment over the machines of a booking: fill each machine's remaining in order; any extra goes to the last. */
+export function splitAmount(amount: number, parts: SplitPart[]) {
+  let left = Math.round(amount * 100) / 100
+  const out = parts.map((p) => {
+    const take = Math.min(left, Math.max(0, Math.round(p.remaining * 100) / 100))
+    left = Math.round((left - take) * 100) / 100
+    return { booking_id: p.booking_id, equipment_id: p.equipment_id, amount: take }
+  })
+  if (left > 0 && out.length) out[out.length - 1].amount = Math.round((out[out.length - 1].amount + left) * 100) / 100
+  return out.filter((x) => x.amount > 0)
 }
 
 /** Find a customer by phone (last 9 digits) or exact name; create one if none matches. */

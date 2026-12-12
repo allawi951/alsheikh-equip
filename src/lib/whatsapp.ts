@@ -176,6 +176,9 @@ export function fillTemplate(tpl: string, vals: Record<string, string>) {
 
 /** Booking confirmation for the customer, in Arabic, in the owner's chosen style. */
 export function customerMessage(b: Booking, paid: number, ibans: Account[] = [], m: MsgSettings = DEFAULT_MSG) {
+  const items = (b.items ?? [b]).filter((r) => r.status !== 'cancelled' || b.status === 'cancelled')
+  const multi = items.length > 1
+  const priceOf = (r: Booking) => `${money(r.rate)} ر.س ${arPer[r.pricing_type]} × ${arCount(Number(r.qty), r.pricing_type)}`
   const total = Number(b.total)
   const rest = Math.max(0, total - paid)
   const ibanBlock = ibans.length ? lines([
@@ -184,11 +187,13 @@ export function customerMessage(b: Booking, paid: number, ibans: Account[] = [],
   ]) : ''
   return fillTemplate(templateOf(m), {
     'العميل': b.customer?.name ?? '',
-    'المعدة': b.equipment?.name ?? '',
+    'المعدة': multi ? items.map((r) => r.equipment?.name ?? '').join('، ') : b.equipment?.name ?? '',
     'من': fmtDateTime(b.start_at, 'ar'),
     'إلى': fmtDateTime(b.end_at, 'ar'),
     'الموقع': b.location ?? '',
-    'السعر': `${money(b.rate)} ر.س ${arPer[b.pricing_type]} × ${arCount(Number(b.qty), b.pricing_type)}`,
+    'السعر': multi
+      ? '\n' + items.map((r) => `• ${r.equipment?.name ?? ''}: ${priceOf(r)} = ${money(r.total)} ر.س`).join('\n')
+      : priceOf(b),
     'الإجمالي': `${money(total)} ر.س`,
     'المدفوع': paid > 0 ? `${money(paid)} ر.س` : '',
     'المتبقي': paid > 0 ? `${money(rest)} ر.س` : '',

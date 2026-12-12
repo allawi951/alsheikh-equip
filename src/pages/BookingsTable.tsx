@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { useI18n } from '../lib/i18n'
-import { allocatePayments, BOOKING_SELECT, must, useLoad } from '../lib/data'
+import { allocatePayments, BOOKING_SELECT, mergeGroups, must, useLoad } from '../lib/data'
 import { addDays, fmtDate, fmtTime, monthRange, startOfDay, ymd } from '../lib/format'
 import { exportExcel } from '../lib/excel'
 import type { Cell, ReportDoc } from '../lib/report'
@@ -12,6 +12,7 @@ import { statusTone } from './Bookings'
 
 type Show = 'upcoming' | 'unpaid' | 'done' | 'cancelled' | 'all'
 type When = 'any' | 'today' | 'week' | 'month' | 'custom'
+const workersOf = (b: Booking) => [...new Set((b.items ?? [b]).map((r) => r.worker?.name).filter(Boolean))].join('\n')
 interface Row { b: Booking; paid: number; remaining: number }
 
 /** Bookings as a filterable table, with PDF (print) and Excel export. */
@@ -29,8 +30,10 @@ export function BookingsTable({ onOpen, tick }: { onOpen: (b: Booking) => void; 
     const all = must(bk) as Booking[]
     const live = all.filter((b) => b.status !== 'cancelled')
     const paid = allocatePayments(live, must(tx) as { amount: number; booking_id: string | null; customer_id: string | null }[])
-    return all.map((b): Row => {
-      const p = b.status === 'cancelled' ? 0 : paid.get(b.id) ?? 0
+    // one row per booking: machines of a multi-machine booking are shown together
+    return mergeGroups(all).map((b): Row => {
+      const rows = (b.items ?? [b]).filter((r) => r.status !== 'cancelled')
+      const p = b.status === 'cancelled' ? 0 : rows.reduce((s, r) => s + (paid.get(r.id) ?? 0), 0)
       return { b, paid: p, remaining: b.status === 'cancelled' ? 0 : Math.max(0, Math.round((Number(b.total) - p) * 100) / 100) }
     })
   }, [tick])
@@ -86,7 +89,7 @@ export function BookingsTable({ onOpen, tick }: { onOpen: (b: Booking) => void; 
       head: [t('date'), t('equipment'), t('customer'), t('worker'), t('status'), t('total'), t('paid'), t('remaining')],
       kinds: ['text', 'text', 'text', 'text', 'text', 'money', 'money', 'money'],
       rows: rows.map(({ b, paid: p, remaining: r }) => [
-        when2(b), b.equipment?.name, [b.customer?.name, b.customer?.phone].filter(Boolean).join('\n'), b.worker?.name ?? '',
+        when2(b), (b.items ?? [b]).map((r) => r.equipment?.name).join('\n'), [b.customer?.name, b.customer?.phone].filter(Boolean).join('\n'), workersOf(b),
         t(b.status), b.status === 'cancelled' ? 0 : Number(b.total), p, r,
       ] as Cell[]),
       colTones: [null, null, null, null, null, null, 'green', 'red'],
@@ -147,7 +150,7 @@ export function BookingsTable({ onOpen, tick }: { onOpen: (b: Booking) => void; 
                       <div className="text-stone-600 text-sm">👤 {b.customer?.name ?? '—'}</div>
                       <div className="md:hidden text-xs text-stone-500 mt-0.5">{t('total')}: <Money v={b.total} /></div>
                     </td>
-                    <td className="p-2.5 align-top hidden md:table-cell">{b.worker?.name ?? '—'}</td>
+                    <td className="p-2.5 align-top hidden md:table-cell">{workersOf(b) || '—'}</td>
                     <td className="p-2.5 align-top hidden md:table-cell"><Badge tone={statusTone[b.status]}>{t(b.status)}</Badge></td>
                     <td className="p-2.5 align-top text-end hidden md:table-cell font-bold"><Money v={b.total} /></td>
                     <td className="p-2.5 align-top text-end hidden md:table-cell text-emerald-700 font-bold"><Money v={p} /></td>

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
 import { locName, useI18n } from '../lib/i18n'
-import { errText, isOtherCategory, loadCategories, loadEquipment, loadEstablishments, loadStaffAccounts, loadStaffCustomers, must } from '../lib/data'
+import { errText, isOtherCategory, splitAmount, type SplitPart, loadCategories, loadEquipment, loadEstablishments, loadStaffAccounts, loadStaffCustomers, must } from '../lib/data'
 import { uploadInvoice } from '../lib/upload'
 import { ymd } from '../lib/format'
 import type { Account, Category, Customer, Equipment, Establishment } from '../lib/types'
@@ -16,6 +16,8 @@ export interface TxPreset {
   amount?: number
   category_id?: string | null
   establishment_id?: string | null
+  /** multi-machine booking: the payment is split over its machine rows */
+  split?: SplitPart[]
 }
 
 const accIcon = { cash: '💵', card: '💳', bank: '🏦' } as const
@@ -113,7 +115,7 @@ export function TxSheet({ preset, onClose, onSaved }: { preset: TxPreset | null;
     setBusy(true)
     try {
       const invoice_path = file && profile ? await uploadInvoice(file, profile.id) : null
-      must(await supabase.from('transactions').insert({
+      const base = {
         kind, amount: amt, tx_date: date, account_id: acc,
         to_account_id: kind === 'transfer' ? toAcc : null,
         category_id: kind === 'transfer' ? null : cat,
@@ -123,7 +125,11 @@ export function TxSheet({ preset, onClose, onSaved }: { preset: TxPreset | null;
         customer_id: kind === 'income' ? cust || null : null,
         booking_id: preset?.booking_id ?? null,
         notes: notes || null, invoice_path,
-      }))
+      }
+      const parts = kind === 'income' && preset?.split && preset.split.length > 1 ? splitAmount(amt, preset.split) : null
+      must(await supabase.from('transactions').insert(parts
+        ? parts.map((p, i) => ({ ...base, amount: p.amount, booking_id: p.booking_id, equipment_id: p.equipment_id, invoice_path: i === 0 ? invoice_path : null }))
+        : base))
       try { localStorage.setItem('lastAccount', acc); localStorage.setItem('lastEst', est) } catch { /* ignore */ }
       toast(t('saved'))
       onSaved?.()
