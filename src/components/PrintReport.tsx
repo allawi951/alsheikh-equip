@@ -28,7 +28,7 @@ export function PrintReport({ doc }: { doc: ReportDoc | null }) {
       </header>
 
       {doc.stats && doc.stats.length > 0 && (
-        <div className="grid gap-3 mb-6" style={{ gridTemplateColumns: `repeat(${doc.stats.length}, minmax(0,1fr))` }}>
+        <div className="grid gap-3 mb-6" style={{ gridTemplateColumns: `repeat(${Math.min(doc.stats.length, 3)}, minmax(0,1fr))` }}>
           {doc.stats.map((s, i) => (
             <div key={i} className={`rounded-2xl border-2 p-4 text-center ${toneBg[s.tone]}`}>
               <div className="text-5xl leading-none mb-2">{s.icon}</div>

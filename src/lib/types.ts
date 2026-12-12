@@ -21,6 +21,7 @@ export interface Tx {
   id: string; kind: 'income' | 'expense' | 'transfer'; amount: number; tx_date: string
   category_id: string | null; equipment_id: string | null; booking_id: string | null; customer_id: string | null
   account_id: string; to_account_id: string | null; establishment_id: string; to_establishment_id: string | null; custom_category: string | null; invoice_path: string | null; notes: string | null; created_by: string | null; created_at: string
+  debt_id?: string | null
   category?: Pick<Category, 'name_ar' | 'name_en' | 'name_ur' | 'icon'> | null
   equipment?: { name: string } | null
   account?: { name: string } | null
@@ -30,3 +31,8 @@ export interface Tx {
 }
 export interface Item { id: string; name: string; unit_id: string; qty: number; min_qty: number; cost_price: number | null; sell_price: number | null; active: boolean; unit?: Unit | null }
 export interface Move { id: string; item_id: string; move_type: 'in' | 'out' | 'adjust'; qty: number; equipment_id: string | null; customer_id: string | null; move_date: string; notes: string | null; created_at: string; item?: { name: string; unit: Unit | null } | null; equipment?: { name: string } | null; creator?: { name: string } | null }
+
+export interface Debt {
+  id: string; establishment_id: string; direction: 'payable' | 'receivable'; party: string; title: string | null
+  amount: number; start_date: string; due_date: string | null; installment: number | null; notes: string | null; closed: boolean; created_at: string
+}

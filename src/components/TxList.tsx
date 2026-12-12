@@ -45,7 +45,7 @@ export function TxList({ items, onChanged, showEquipment = true, otherEst, statu
         const sign = x.kind === 'income' ? '+' : x.kind === 'expense' ? '−' : ''
         return (
           <div key={x.id} onClick={() => setOpen(x)} className="p-3 flex items-start gap-3 cursor-pointer active:bg-stone-50">
-            <div className="text-3xl w-10 text-center shrink-0">{x.kind === 'transfer' ? '🔁' : x.category?.icon ?? '•'}</div>
+            <div className="text-3xl w-10 text-center shrink-0">{x.kind === 'transfer' ? '🔁' : x.debt_id ? '📒' : x.category?.icon ?? '•'}</div>
             <div className="flex-1 min-w-0">
               <div className="font-bold">
                 {x.kind === 'transfer' ? `${x.account?.name} ${lang === 'en' ? '→' : '←'} ${x.to_account?.name}` : txCategoryLabel(x, lang) || t(x.kind)}

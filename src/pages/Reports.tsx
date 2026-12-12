@@ -8,10 +8,12 @@ import { colKind, type Cell, type ReportDoc, type ReportTable } from '../lib/rep
 import type { Booking, Establishment, Item, Tx } from '../lib/types'
 import { Loading, Money, PageTitle, PeriodPicker, Stat, toast } from '../components/ui'
 import { PrintReport } from '../components/PrintReport'
+import { buildFullReport } from '../lib/fullReport'
 import { txCategoryLabel } from '../components/TxList'
 
-type Rep = 'equipment' | 'company' | 'accounts' | 'customers' | 'stock'
+type Rep = 'full' | 'equipment' | 'company' | 'accounts' | 'customers' | 'stock'
 const REPS: { v: Rep; icon: string; k: string }[] = [
+  { v: 'full', icon: '📑', k: 'fullReport' },
   { v: 'company', icon: '🏢', k: 'repCompany' },
   { v: 'equipment', icon: '🚜', k: 'repEquipment' },
   { v: 'accounts', icon: '🏦', k: 'repAccounts' },
@@ -26,7 +28,7 @@ export default function Reports() {
   const [rep, setRep] = useState<Rep>('company')
   const [range, setRange] = useState(monthRange())
   const [estId, setEstId] = useState<string>('')
-  const needsPeriod = rep === 'equipment' || rep === 'company' || rep === 'accounts'
+  const needsPeriod = rep === 'full' || rep === 'equipment' || rep === 'company' || rep === 'accounts'
   const needsEst = rep === 'company' || rep === 'accounts'
 
   const ests = useLoad(loadEstablishments)
@@ -41,9 +43,14 @@ export default function Reports() {
       .select('kind, amount, tx_date, equipment_id, account_id, to_account_id, establishment_id, to_establishment_id, custom_category, category:categories(name_ar,name_en,name_ur,icon)')
       .gte('tx_date', range.from).lte('tx_date', range.to)
 
+    if (rep === 'full') {
+      const d = await buildFullReport(range, t, lang)
+      return { stats: d.stats, tables: d.tables }
+    }
+
     if (rep === 'equipment') {
       const [eqs, txs, bks] = await Promise.all([
-        loadEquipment(true), txQ().eq('establishment_id', main?.id ?? ''),
+        loadEquipment(true), txQ().eq('establishment_id', main?.id ?? '').is('debt_id', null),
         supabase.from('bookings').select('equipment_id, meter_start, meter_end, status').gte('start_at', range.from).lte('start_at', range.to + 'T23:59:59'),
       ])
       const tx = must(txs) as unknown as Tx[]
@@ -66,7 +73,7 @@ export default function Reports() {
     if (rep === 'company' && !curEst!.is_main) {
       // father: expenses I paid and their repayments — a ledger, no profit
       const all = must(await supabase.from('transactions').select('id, kind, amount, tx_date, created_at, notes, custom_category, account:accounts!transactions_account_id_fkey(name), category:categories(name_ar,name_en,name_ur,icon)')
-        .eq('establishment_id', curEst!.id).neq('kind', 'transfer').order('tx_date').order('created_at')) as unknown as (Tx & { created_at: string })[]
+        .eq('establishment_id', curEst!.id).neq('kind', 'transfer').is('debt_id', null).order('tx_date').order('created_at')) as unknown as (Tx & { created_at: string })[]
       const book = ledger(all)
       const inP = all.filter((x) => x.tx_date >= range.from && x.tx_date <= range.to)
       const st = (id: string) => ({ settled: `✓ ${t('settled')}`, partial: t('partlySettled'), open: t('notSettled') })[book.status.get(id) ?? 'open']
@@ -92,7 +99,7 @@ export default function Reports() {
     }
 
     if (rep === 'company') {
-      const tx =(must(await txQ().eq('establishment_id', curEst!.id)) as unknown as Tx[]).filter((x) => x.kind !== 'transfer')
+      const tx =(must(await txQ().eq('establishment_id', curEst!.id).is('debt_id', null)) as unknown as Tx[]).filter((x) => x.kind !== 'transfer')
       const by = (k: 'income' | 'expense') => {
         const m = new Map<string, number>()
         tx.filter((x) => x.kind === k).forEach((x) => {

@@ -19,7 +19,7 @@ export default function Home() {
     const m = monthRange()
     const today = startOfDay(new Date())
     const [txs, bookings, eqs, items, owed, ests] = await Promise.all([
-      supabase.from('transactions').select('kind, amount, tx_date, establishment_id').gte('tx_date', m.from).lte('tx_date', m.to).neq('kind', 'transfer'),
+      supabase.from('transactions').select('kind, amount, tx_date, establishment_id').gte('tx_date', m.from).lte('tx_date', m.to).neq('kind', 'transfer').is('debt_id', null),
       supabase.from('bookings').select(BOOKING_SELECT).neq('status', 'cancelled')
         .lt('start_at', addDays(today, 1).toISOString()).gt('end_at', today.toISOString()).order('start_at'),
       supabase.from('equipment').select('*').eq('active', true),
@@ -34,7 +34,7 @@ export default function Home() {
       list.filter((x) => x.kind === k && pred(x.tx_date)).reduce((s, x) => s + Number(x.amount), 0)
     const others = await Promise.all(ests.filter((e) => !e.is_main).map(async (e) => {
       const exp = all.filter((x) => x.establishment_id === e.id && x.kind === 'expense').reduce((s, x) => s + Number(x.amount), 0)
-      const book = ledger(must(await supabase.from('transactions').select('id, kind, amount, tx_date, created_at').eq('establishment_id', e.id).neq('kind', 'transfer')) as { id: string; kind: string; amount: number; tx_date: string; created_at: string }[])
+      const book = ledger(must(await supabase.from('transactions').select('id, kind, amount, tx_date, created_at').eq('establishment_id', e.id).neq('kind', 'transfer').is('debt_id', null)) as { id: string; kind: string; amount: number; tx_date: string; created_at: string }[])
       return { ...e, exp, owed: book.owed }
     }))
     const td = ymd()

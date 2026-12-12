@@ -2,15 +2,18 @@ import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useI18n } from '../lib/i18n'
-import { ledger, loadAccountsWithBalance, loadEquipment, loadEstablishments, must, useLoad } from '../lib/data'
+import { ledger, loadAccountsWithBalance, loadEquipment, loadEstablishments, loadOpenBookings, must, useLoad } from '../lib/data'
 import { fmtDate, monthRange } from '../lib/format'
 import { exportExcel } from '../lib/excel'
 import type { Cell, ReportDoc } from '../lib/report'
-import type { Tx } from '../lib/types'
 import { Button, Card, Choice, Field, Loading, Money, PageTitle, PeriodPicker, Select, Stat, toast } from '../components/ui'
 import { TxList, TX_SELECT, txCategoryLabel } from '../components/TxList'
 import { TxSheet, type TxPreset } from '../components/TxForm'
 import { PrintReport } from '../components/PrintReport'
+import { DebtsSection } from '../components/Debts'
+import { BookingDetail } from './Bookings'
+import { buildFullReport } from '../lib/fullReport'
+import type { Booking, Tx } from '../lib/types'
 
 const accIcon = { cash: '💵', card: '💳', bank: '🏦' } as const
 
@@ -54,13 +57,61 @@ export default function Finance() {
   // father's ledger is all-time: repayments close the oldest expenses
   const book = useLoad(async () => {
     if (!curEst || isMain) return null
-    const r = must(await supabase.from('transactions').select('id, kind, amount, tx_date, created_at').eq('establishment_id', curEst.id).neq('kind', 'transfer')) as { id: string; kind: string; amount: number; tx_date: string; created_at: string }[]
+    const r = must(await supabase.from('transactions').select('id, kind, amount, tx_date, created_at').eq('establishment_id', curEst.id).neq('kind', 'transfer').is('debt_id', null)) as { id: string; kind: string; amount: number; tx_date: string; created_at: string }[]
     return ledger(r)
   }, [curEst?.id, list.data])
 
+  // money flow of my accounts in the period, independent of the list filters
+  const flowQ = useLoad(async () => {
+    if (!curEst || !isMain) return null
+    const accs = (await loadAccountsWithBalance()).filter((a) => a.establishment_id === curEst.id)
+    const ids = accs.map((a) => a.id)
+    if (!ids.length) return null
+    const r = must(await supabase.from('transactions').select('kind, amount, account_id, to_account_id, debt_id').gte('tx_date', range.from).lte('tx_date', range.to)
+      .or(`account_id.in.(${ids.join(',')}),to_account_id.in.(${ids.join(',')})`)) as { kind: string; amount: number; account_id: string; to_account_id: string | null; debt_id: string | null }[]
+    const type = new Map(accs.map((a) => [a.id, a.type]))
+    const isCash = (id: string | null) => !!id && type.get(id) === 'cash'
+    const mineAcc = (id: string | null) => !!id && type.has(id)
+    const f = { cashIn: 0, bankIn: 0, cashOut: 0, bankOut: 0, deposits: 0, withdrawals: 0 }
+    for (const x of r) {
+      const a = Number(x.amount)
+      if (x.kind === 'transfer') {
+        if (mineAcc(x.account_id) && mineAcc(x.to_account_id)) {
+          if (isCash(x.account_id) && !isCash(x.to_account_id)) f.deposits += a
+          else if (!isCash(x.account_id) && isCash(x.to_account_id)) f.withdrawals += a
+        }
+        continue
+      }
+      if (!mineAcc(x.account_id)) continue
+      if (x.kind === 'income') { if (isCash(x.account_id)) f.cashIn += a; else f.bankIn += a }
+      else { if (isCash(x.account_id)) f.cashOut += a; else f.bankOut += a }
+    }
+    return f
+  }, [range.from, range.to, curEst?.id, list.data])
+  const pending = useLoad(async () => (isMain ? loadOpenBookings() : []), [curEst?.id, list.data])
+  const [pendOpen, setPendOpen] = useState(false)
+  const [detail, setDetail] = useState<Booking | null>(null)
+  const [fullDoc, setFullDoc] = useState<ReportDoc | null>(null)
+  const [fullBusy, setFullBusy] = useState(false)
+  useEffect(() => {
+    if (!fullDoc) return
+    const done = () => setFullDoc(null)
+    window.addEventListener('afterprint', done, { once: true })
+    const id = setTimeout(() => window.print(), 300)
+    return () => { clearTimeout(id); window.removeEventListener('afterprint', done) }
+  }, [fullDoc])
+  async function fullReport(kind: 'pdf' | 'excel') {
+    setFullBusy(true)
+    try {
+      const d = await buildFullReport(range, t, lang)
+      if (kind === 'pdf') setFullDoc(d)
+      else await exportExcel(d, `full-report-${range.from}-to-${range.to}`, lang !== 'en')
+    } catch (e) { toast(String(e), true) } finally { setFullBusy(false) }
+  }
+
   const reloadAll = () => { accounts.reload(); list.reload() }
   const items = list.data ?? []
-  const own = items.filter((x) => x.establishment_id === curEst?.id)
+  const own = items.filter((x) => x.establishment_id === curEst?.id && !x.debt_id)
   const estAccounts = (accounts.data ?? []).filter((a) => a.establishment_id === curEst?.id)
   const inc = own.filter((x) => x.kind === 'income').reduce((s, x) => s + Number(x.amount), 0)
   const exp = own.filter((x) => x.kind === 'expense').reduce((s, x) => s + Number(x.amount), 0)
@@ -163,6 +214,56 @@ export default function Finance() {
               ))}
             </div>
           )}
+
+          <div className="rounded-2xl bg-gradient-to-br from-stone-800 to-stone-700 text-white p-4 mb-6">
+            <div className="font-extrabold text-lg mb-1">📑 {t('fullReport')}</div>
+            <div className="text-sm text-white/80 mb-3">{period}</div>
+            <div className="grid grid-cols-2 gap-2">
+              <button disabled={fullBusy} onClick={() => fullReport('pdf')} className="rounded-xl bg-white text-stone-900 py-3 font-extrabold disabled:opacity-60">{fullBusy ? '…' : `🖨️ ${t('pdf')}`}</button>
+              <button disabled={fullBusy} onClick={() => fullReport('excel')} className="rounded-xl bg-emerald-600 py-3 font-extrabold disabled:opacity-60">📊 {t('excelFile')}</button>
+            </div>
+          </div>
+
+          {flowQ.data && (
+            <section className="mb-6">
+              <h2 className="text-xl font-extrabold mb-2">💸 {t('cashFlow')}</h2>
+              <div className="grid grid-cols-2 gap-2">
+                {([['💵', 'cashIn', 'text-emerald-700'], ['🏦', 'bankIn', 'text-emerald-700'], ['💵', 'cashOut', 'text-rose-700'], ['🏦', 'bankOut', 'text-rose-700'], ['⬆️', 'deposits', 'text-stone-800'], ['⬇️', 'withdrawals', 'text-stone-800']] as const).map(([ic, k, cls]) => (
+                  <div key={k} className="bg-white rounded-2xl border p-3">
+                    <div className="text-xs font-bold text-stone-500">{ic} {t(k)}</div>
+                    <div className={`text-lg font-extrabold ${cls}`}><Money v={flowQ.data![k]} /></div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {(pending.data?.length ?? 0) > 0 && (
+            <section className="mb-6">
+              <button onClick={() => setPendOpen(!pendOpen)} className="w-full rounded-2xl border-2 border-rose-200 bg-rose-50 p-4 flex justify-between items-center">
+                <span className="text-start">
+                  <span className="block font-extrabold text-lg">💰 {t('pendingAmounts')}</span>
+                  <span className="text-sm text-stone-600">{pending.data!.length} {t('pendingCount')} · {pendOpen ? '▲' : '▼'}</span>
+                </span>
+                <span className="text-2xl font-extrabold text-rose-700"><Money v={pending.data!.reduce((s, x) => s + x.remaining, 0)} /></span>
+              </button>
+              {pendOpen && (
+                <div className="space-y-2 mt-2">
+                  {pending.data!.map(({ b, remaining }) => (
+                    <Card key={b.id} onClick={() => setDetail(b)} className="!p-3 border-s-8 border-s-rose-500 flex justify-between items-center gap-3">
+                      <div className="min-w-0">
+                        <div className="font-extrabold truncate">👤 {b.customer?.name ?? '—'}</div>
+                        <div className="text-stone-500 text-sm truncate">🚜 {b.equipment?.name} · {fmtDate(b.start_at, lang)}</div>
+                      </div>
+                      <div className="text-lg font-extrabold text-rose-700 shrink-0"><Money v={remaining} /></div>
+                    </Card>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {curEst && <DebtsSection estId={curEst.id} onChanged={reloadAll} />}
         </> : <>
           <div className="rounded-2xl border-2 border-violet-200 bg-violet-50 p-4 mb-4">
             <div className="text-center">
@@ -244,7 +345,8 @@ export default function Finance() {
             status={isMain ? undefined : (x) => (x.kind === 'expense' ? settleLabel(x) : null)} />
         )}
       </div>
-      <PrintReport doc={doc} />
+      <PrintReport doc={fullDoc ?? doc} />
+      <BookingDetail b={detail} onClose={() => setDetail(null)} onChanged={() => { setDetail(null); reloadAll() }} />
       <TxSheet preset={tx} onClose={() => setTx(null)} onSaved={reloadAll} />
     </div>
   )
