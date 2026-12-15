@@ -8,12 +8,14 @@ import type { Booking, Equipment, Item } from '../lib/types'
 import { Button, Card, Empty, Loading, Money, Stat } from '../components/ui'
 import { TxSheet, type TxPreset } from '../components/TxForm'
 import { BookingCard, BookingDetail } from './Bookings'
+import { DailyReportSheet } from '../components/DailyReport'
 
 export default function Home() {
   const { t, lang } = useI18n()
   const [tx, setTx] = useState<TxPreset | null>(null)
   const [detail, setDetail] = useState<Booking | null>(null)
   const [allOpen, setAllOpen] = useState(false)
+  const [report, setReport] = useState(false)
 
   const { data, loading, reload } = useLoad(async () => {
     const m = monthRange()
@@ -69,6 +71,10 @@ export default function Home() {
         <Stat icon="📉" label={t('expenseMonth')} tone="red" value={<Money v={data.exp} />} />
         <Stat icon="💰" label={t('profitMonth')} tone={profit >= 0 ? 'brand' : 'red'} value={<Money v={profit} />} />
       </div>
+
+      <button onClick={() => setReport(true)} className="w-full mb-6 rounded-2xl bg-green-600 text-white py-4 font-extrabold text-lg flex items-center justify-center gap-2 shadow-sm active:opacity-80">
+        <span className="text-2xl">📤</span>{t('dailyReportBtn')}
+      </button>
 
       {data.open.length > 0 && (
         <section className="mb-6">
@@ -144,6 +150,7 @@ export default function Home() {
       </section>
 
       <TxSheet preset={tx} onClose={() => setTx(null)} onSaved={reload} />
+      <DailyReportSheet open={report} onClose={() => setReport(false)} />
       <BookingDetail b={detail} onClose={() => setDetail(null)} onChanged={reload} />
     </div>
   )
